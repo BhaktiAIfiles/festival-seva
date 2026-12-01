@@ -65,7 +65,7 @@ th{font-size:12px;color:var(--soft);text-transform:uppercase;letter-spacing:.04e
 td.n,th.n{text-align:right;white-space:nowrap}
 form.f,.f{display:grid;gap:14px}
 label{display:grid;gap:6px;font-size:14px;font-weight:600}
-input[type=text],input[type=email],input[type=number],input[type=url],input[type=date],input[type=time],input[type=datetime-local],input[type=search],input[type=tel],textarea,select{width:100%;min-height:46px;border:1px solid var(--line);border-radius:12px;background:var(--bg);padding:10px 12px;font-size:16px;font-weight:400}
+input[type=text],input[type=email],input[type=password],input[type=number],input[type=url],input[type=date],input[type=time],input[type=datetime-local],input[type=search],input[type=tel],textarea,select{width:100%;min-height:46px;border:1px solid var(--line);border-radius:12px;background:var(--bg);padding:10px 12px;font-size:16px;font-weight:400}
 textarea{min-height:90px;resize:vertical}
 .two{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
 .check{display:flex;gap:10px;align-items:center;font-weight:500}

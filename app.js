@@ -229,7 +229,7 @@ function drawWho() {
   const who = document.getElementById("who");
   who.replaceChildren();
   if (!sb) return;
-  if (!S.user) { who.append(h("a", { class: "btn small primary", href: "#/" }, "Sign in")); return; }
+  if (!S.user) { who.append(h("a", { class: "btn small ghost on-blue", href: "#/signin" }, "Sign in"), h("a", { class: "btn small primary", href: "#/signup" }, "Create account")); return; }
   const [cls] = presence({ ...S.profile, last_seen: new Date().toISOString() });
   const s = sel([["online", "Online"], ["busy", "Busy"], ["away", "Away"], ["hidden", "Hide my status"]], S.profile.status, { "aria-label": "My status", class: "small", style: "min-height:38px;width:auto;background:#fffdf8;color:#3b2a20" });
   s.onchange = () => {
@@ -242,7 +242,7 @@ function drawWho() {
     g.onchange = () => { if (g.value) go("#/org/" + g.value); };
     who.append(g);
   }
-  who.append(h("span", { class: "dot " + cls, title: "My status" }), s, h("button", { class: "btn small ghost on-blue", onclick: async () => { await sb.auth.signOut(); S.user = null; drawWho(); go("#/"); } }, "Sign out"));
+  who.append(h("a", { href: "#/account", style: "color:#fffdf8;font-weight:600;text-decoration:none", title: "My account" }, (S.profile?.name || "Account").split(" ")[0]), h("span", { class: "dot " + cls, title: "My status" }), s, h("button", { class: "btn small ghost on-blue", onclick: async () => { await sb.auth.signOut(); S.user = null; drawWho(); go("#/"); } }, "Sign out"));
 }
 setInterval(() => { if (S.user && sb) sb.from("profiles").update({ last_seen: new Date().toISOString() }).eq("id", S.user.id).then(() => {}); }, 120e3);
 
@@ -275,6 +275,7 @@ async function render() {
     if (top === "calendar") return await renderCalendar();
     if (top === "support") return renderSupport();
     if (top === "archive-file") return renderArchiveFile();
+    if (top === "signup" || top === "signin") { if (S.user) return go("#/"); return renderSignIn(top === "signup" ? "create" : "signin"); }
     if (top === "join") { localStorage.setItem("fs_invite", parts[1] || ""); if (!S.user) return renderSignIn(); return await acceptInvite(); }
     if (!S.user) return renderSignIn();
     if (localStorage.getItem("fs_invite")) return await acceptInvite();
@@ -285,6 +286,7 @@ async function render() {
     if (top === "save") return await renderSave(q);
     if (top === "inbox") return await renderInbox();
     if (top === "archive") return await renderArchive();
+    if (top === "account") return await renderAccount(q);
     return await renderHome();
   } catch (e) {
     oops(e);
@@ -297,23 +299,60 @@ function renderSetup() {
 }
 
 const PROVIDERS = { google: "Continue with Google", github: "Continue with GitHub", azure: "Continue with Microsoft", apple: "Continue with Apple", facebook: "Continue with Facebook" };
-function renderSignIn() {
+function renderSignIn(startMode) {
   const pending = localStorage.getItem("fs_invite");
-  const oauth = (C.providers || []).filter((p) => PROVIDERS[p]).map((p) => h("button", { type: "button", class: "btn ghost", style: "width:100%", onclick: async () => {
-    try { await run(sb.auth.signInWithOAuth({ provider: p, options: { redirectTo: location.origin + "/" + location.hash } })); } catch (e) { oops(e); }
-  } }, PROVIDERS[p]));
-  const email = inp({ type: "email", required: true, autocomplete: "email", placeholder: "you@example.com" });
-  const btn = h("button", { class: "btn primary", type: "submit" }, "Email me a sign-in link");
-  const out = h("div");
-  const f = h("form", { class: "f panel", onsubmit: async (e) => {
-    e.preventDefault(); btn.disabled = true;
-    try {
-      await run(sb.auth.signInWithOtp({ email: email.value.trim(), options: { emailRedirectTo: location.origin + "/" + location.hash } }));
-      out.replaceChildren(h("p", { class: "info", text: "Check your email for the sign-in link. You can close this tab after you click it." }));
-    } catch (er) { oops(er); } finally { btn.disabled = false; }
-  } }, h("h2", { text: "Sign in" }), pending ? h("p", { class: "info", text: "You've been invited to a group. Sign in or create your account to join." }) : null,
-    oauth, oauth.length ? h("p", { class: "note", style: "text-align:center", text: "or use your email" }) : null,
-    field("Email", email), btn, out, h("p", { class: "note", text: "No password needed. New here? The same link creates your account. Each email is one account; signing in with Google using the same email opens the same account." }));
+  let mode = startMode || (parse().parts[0] === "signup" ? "create" : "signin");
+  const back = location.origin + "/" + (location.hash.startsWith("#/signup") || location.hash.startsWith("#/signin") ? "#/" : location.hash);
+  const card = h("div", { class: "panel" });
+  const oauthButtons = (verb) => (C.providers || []).filter((p) => PROVIDERS[p]).map((p) => h("button", { type: "button", class: "btn ghost", style: "width:100%", onclick: async () => {
+    try { await run(sb.auth.signInWithOAuth({ provider: p, options: { redirectTo: back } })); } catch (e) { oops(e); }
+  } }, PROVIDERS[p].replace("Continue", verb)));
+  const draw = () => {
+    const out = h("div");
+    const tabs = h("div", { class: "dtabs", role: "tablist", style: "margin:-4px 0 4px" }, [["signin", "Sign in"], ["create", "Create account"]].map(([k, l]) => h("button", { type: "button", role: "tab", "aria-selected": mode === k ? "true" : "false", onclick: () => { mode = k; draw(); } }, l)));
+    const oauth = oauthButtons(mode === "create" ? "Sign up" : "Continue");
+    const or = oauth.length ? h("p", { class: "note", style: "text-align:center", text: "or with your email" }) : null;
+    const invite = pending ? h("p", { class: "info", text: "You've been invited to a group. Sign in or create your account to join." }) : null;
+    const email = inp({ type: "email", required: true, autocomplete: "email", placeholder: "you@example.com" });
+    if (mode === "create") {
+      const name = inp({ required: true, autocomplete: "name", placeholder: "Your name (e.g., Radha Devi Dasi)" });
+      const pw = h("input", { type: "password", required: true, minlength: 8, autocomplete: "new-password" });
+      const pw2 = h("input", { type: "password", required: true, minlength: 8, autocomplete: "new-password" });
+      const agree = h("input", { type: "checkbox", required: true });
+      const btn = h("button", { class: "btn primary", type: "submit" }, "Create my account");
+      card.replaceChildren(tabs, h("h2", { text: "Create your account" }), invite, ...oauth, or,
+        h("form", { class: "f", onsubmit: async (e) => {
+          e.preventDefault();
+          if (pw.value !== pw2.value) { toast("The passwords don't match"); return; }
+          btn.disabled = true;
+          try {
+            const r = await run(sb.auth.signUp({ email: email.value.trim(), password: pw.value, options: { data: { full_name: name.value.trim() }, emailRedirectTo: back } }));
+            if (r.user && Array.isArray(r.user.identities) && r.user.identities.length === 0) { out.replaceChildren(h("p", { class: "caution", text: "An account with this email already exists. Please sign in instead, or use Forgot password." })); return; }
+            if (r.session) { toast("Welcome to Festival Seva!"); return; }
+            out.replaceChildren(h("p", { class: "info", text: `Almost done! We sent a confirmation link to ${email.value.trim()}. Click it to open your new account.` }));
+          } catch (er) { oops(er); } finally { btn.disabled = false; }
+        } }, field("Full name", name), field("Email", email), h("div", { class: "two" }, field("Password", pw, "At least 8 characters"), field("Password again", pw2)),
+          h("label", { class: "check" }, agree, "I'll use Festival Seva kindly and keep guests' details private"), btn, out),
+        h("p", { class: "note", text: "One account per email. If you later use Google with the same email, it opens this same account." }));
+    } else {
+      const pw = h("input", { type: "password", autocomplete: "current-password" });
+      const btn = h("button", { class: "btn primary", type: "submit" }, "Sign in");
+      card.replaceChildren(tabs, h("h2", { text: "Welcome back" }), invite, ...oauth, or,
+        h("form", { class: "f", onsubmit: async (e) => {
+          e.preventDefault(); btn.disabled = true;
+          try {
+            if (pw.value) { await run(sb.auth.signInWithPassword({ email: email.value.trim(), password: pw.value })); toast("Signed in"); }
+            else { await run(sb.auth.signInWithOtp({ email: email.value.trim(), options: { emailRedirectTo: back, shouldCreateUser: false } })); out.replaceChildren(h("p", { class: "info", text: "Check your email for a sign-in link." })); }
+          } catch (er) { out.replaceChildren(h("p", { class: "caution", text: /invalid/i.test(er.message) ? "That email and password don't match. Try again, use Forgot password, or leave the password empty to get a sign-in link." : /signups not allowed|not found/i.test(er.message) ? "No account with that email yet. Choose Create account." : er.message })); } finally { btn.disabled = false; }
+        } }, field("Email", email), field("Password", pw, "Leave empty to get a sign-in link by email instead"), btn,
+          h("button", { type: "button", class: "btn ghost small", onclick: async () => {
+            if (!email.value.trim()) { toast("Type your email first"); return; }
+            try { await run(sb.auth.resetPasswordForEmail(email.value.trim(), { redirectTo: location.origin + "/#/account?reset=1" })); out.replaceChildren(h("p", { class: "info", text: "If that email has an account, a reset link is on its way." })); } catch (er) { oops(er); }
+          } }, "Forgot password"), out));
+    }
+  };
+  draw();
+  const f = card;
   app.replaceChildren(
     h("div", { class: "head" }, h("h1", { text: "Plan festivals with ease and devotion" }), h("p", { class: "sub", text: "From a Bhakti Vriksha gathering of ten to a Janmashtami for thousands: prasadam, teams, guests, chat and donations in one place." })),
     h("div", { class: "cols" }, f, h("div", { class: "stack" },
@@ -1175,6 +1214,33 @@ async function renderCalendar() {
         h("div", { class: "panel" }, h("h2", { text: "Fasting guide" }), h("ul", { class: "list" }, Object.entries(FASTING).map(([k, v]) => h("li", { style: "display:block" }, h("strong", { text: k }), h("p", { class: "note", text: v }))))))));
 }
 
+
+// ---------- my account ----------
+async function renderAccount(q) {
+  const { data: { user } } = await sb.auth.getUser();
+  const ids = user?.identities || [];
+  const has = (p) => ids.some((i) => i.provider === p);
+  const name = inp({ value: S.profile?.name || "", required: true, autocomplete: "name" }), phone = inp({ type: "tel", value: S.profile?.phone || "", autocomplete: "tel", placeholder: "For WhatsApp and your teams" });
+  const pw = h("input", { type: "password", minlength: 8, autocomplete: "new-password" }), pw2 = h("input", { type: "password", minlength: 8, autocomplete: "new-password" });
+  const reset = q.get("reset") === "1";
+  app.replaceChildren(h("div", { class: "head" }, h("h1", { text: "My account" }), h("p", { class: "note", text: user?.email || "" })),
+    reset ? h("p", { class: "info", text: "Choose a new password below." }) : null,
+    h("div", { class: "cols" },
+      h("form", { class: "panel f", onsubmit: async (e) => { e.preventDefault(); try { await run(sb.from("profiles").update({ name: name.value.trim(), phone: phone.value.trim() || null }).eq("id", S.user.id)); await loadMe(); drawWho(); toast("Saved"); } catch (er) { oops(er); } } },
+        h("h2", { text: "Profile" }), field("Name", name, "Shown to your groups and teams"), field("Phone", phone), h("button", { class: "btn primary", type: "submit" }, "Save profile")),
+      h("div", { class: "stack" },
+        h("div", { class: "panel" }, h("h2", { text: "Ways to sign in" }),
+          h("ul", { class: "list" },
+            h("li", {}, h("span", { class: "grow", text: "Email " + (user?.email || "") }), h("span", { class: "badge ok", text: "On" })),
+            ...(C.providers || []).filter((p) => PROVIDERS[p]).map((p) => h("li", {}, h("span", { class: "grow", text: PROVIDERS[p].replace("Continue with ", "") }),
+              has(p) ? h("span", { class: "badge ok", text: "Connected" }) : h("button", { class: "btn ghost small", onclick: async () => { try { await run(sb.auth.linkIdentity({ provider: p, options: { redirectTo: location.origin + "/#/account" } })); } catch (er) { oops(er); } } }, "Connect")))),
+          h("p", { class: "note", text: "Signing in with Google using the same email always opens this same account." })),
+        h("form", { class: "panel f", onsubmit: async (e) => { e.preventDefault(); if (pw.value.length < 8) { toast("At least 8 characters"); return; } if (pw.value !== pw2.value) { toast("The passwords don't match"); return; } try { await run(sb.auth.updateUser({ password: pw.value })); pw.value = pw2.value = ""; toast("Password saved"); if (reset) go("#/"); } catch (er) { oops(er); } } },
+          h("h2", { text: reset ? "Set a new password" : "Password" }), h("p", { class: "note", text: "Optional. You can always sign in with an email link or Google instead." }), h("div", { class: "two" }, field("New password", pw), field("Again", pw2)), h("button", { class: "btn ghost", type: "submit" }, "Save password")),
+        h("div", { class: "panel" }, h("h2", { text: "Plan" }), h("p", {}, (S.profile?.plan || "free") === "supporter" ? "Supporter. Thank you!" : "Free"), h("a", { class: "btn ghost small", href: "#/support" }, "Plans and support"),
+          h("button", { class: "btn ghost small", onclick: async () => { await sb.auth.signOut(); go("#/"); } }, "Sign out")))));
+}
+
 // ---------- plans and support ----------
 function renderSupport() {
   const plan = S.profile?.plan || "free";
@@ -1321,6 +1387,7 @@ async function renderInbox() {
 
 // ---------- help and feedback dock ----------
 const HELP = [
+  ["create account sign up register new user google password forgot login", "Choose Create account at the top. Use Sign up with Google, or your name, email and a password. Forgot your password? Use Forgot password on the Sign in tab. Manage everything on My account."],
   ["create group start temple centre", "Go to Home and choose Create a group. You become its admin and get an invite code to share."],
   ["join invite code member", "Sign in, then type the invite code on the Home page and press Join."],
   ["new program event festival plan create", "Open your group and choose + New program. Pick the type, date, place and expected guests; a checklist and teams are made for you."],
@@ -1384,6 +1451,7 @@ if (location.search.includes("url=") || location.search.includes("text=")) { if 
 window.addEventListener("hashchange", () => { render(); if (S.user) drawWho(); });
 let lastUid = null;
 if (sb) sb.auth.onAuthStateChange((evt, session) => {
+  if (evt === "PASSWORD_RECOVERY") { setTimeout(() => go("#/account?reset=1"), 0); }
   const uid = session?.user?.id || null;
   if (uid === lastUid) return;
   lastUid = uid;
