@@ -6,7 +6,7 @@ window.FS_CONFIG = {
   stripeMonthly: "",      // Stripe Payment Link for $1/month
   stripeYearly: "",       // Stripe Payment Link for $12/year
   // Sign-in choices shown on the sign-in page. Each must also be turned on in Supabase > Authentication > Sign In / Providers.
-  providers: [],   // add "github", "azure" (Microsoft), "apple", "facebook" once enabled
+  providers: ["google"],   // add "github", "azure" (Microsoft), "apple", "facebook" once enabled
   developerEmail: "festival@launchfield.app",
   siteUrl: "https://festival.launchfield.app"
 };
