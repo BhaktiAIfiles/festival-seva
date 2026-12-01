@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Festival Seva</title>
+<meta name="description" content="Plan ISKCON festivals and programs of every size: prasadam, teams, guests, chat, donations and more.">
+<meta name="theme-color" content="#1f5e7a">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Marcellus&family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Noto+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <svg class="rangoli" viewBox="0 0 100 100" aria-hidden="true"><g fill="none" stroke="#e0b13a" stroke-width=".6"><circle cx="50" cy="50" r="48"/><circle cx="50" cy="50" r="40"/><circle cx="50" cy="50" r="10"/><g id="pt"><ellipse cx="50" cy="26" rx="7" ry="15"/><circle cx="50" cy="6" r="2"/></g><use href="#pt" transform="rotate(45 50 50)"/><use href="#pt" transform="rotate(90 50 50)"/><use href="#pt" transform="rotate(135 50 50)"/><use href="#pt" transform="rotate(180 50 50)"/><use href="#pt" transform="rotate(225 50 50)"/><use href="#pt" transform="rotate(270 50 50)"/><use href="#pt" transform="rotate(315 50 50)"/></g></svg>
+  <div class="wrap topbar">
+    <a class="brand" href="#/"><img src="/icon.svg" alt="" width="34" height="34"><span>Festival Seva</span></a>
+    <nav id="nav" aria-label="Main">
+      <a href="#/">Home</a>
+      <a href="#/recipes">Recipes</a>
+      <a href="#/archive">Archive</a>
+      <a href="#/calendar">Calendar</a>
+      <a href="#/support">Support</a>
+    </nav>
+    <div id="who"></div>
+  </div>
+</header>
+<main class="wrap" id="app" aria-live="polite"><p class="note pad">Opening Festival Seva…</p></main>
+<footer class="wrap foot">
+  <span>Festival Seva · made as an offering for devotees and festival teams</span>
+  <a href="#/support">Plans and support</a>
+</footer>
+<button class="fab" id="fab" aria-expanded="false" aria-controls="dock">? Help and feedback</button>
+<section class="dock" id="dock" hidden aria-label="Help and feedback"></section>
+<script src="/config.js"></script>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

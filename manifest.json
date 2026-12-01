@@ -1,0 +1,10 @@
+{
+  "name": "Festival Seva",
+  "short_name": "Festival Seva",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fbf4e6",
+  "theme_color": "#1f5e7a",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }],
+  "share_target": { "action": "/", "method": "GET", "params": { "title": "title", "text": "text", "url": "url" } }
+}

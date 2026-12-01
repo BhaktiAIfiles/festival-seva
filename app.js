@@ -1,0 +1,1285 @@
+// Festival Seva — single-page app (static) backed by Supabase.
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+
+const C = window.FS_CONFIG || {};
+const configured = !!(C.supabaseUrl && C.supabaseAnonKey);
+const sb = configured ? createClient(C.supabaseUrl, C.supabaseAnonKey) : null;
+const app = document.getElementById("app");
+const S = { user: null, profile: null, orgs: [], appAdmin: false, live: [] };
+
+// ---------- tiny helpers ----------
+const h = (t, a = {}, ...kids) => {
+  const e = document.createElement(t);
+  for (const [k, v] of Object.entries(a || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k === "text") e.textContent = v;
+    else if (k === "value") e.value = v;
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat()) { if (c == null || c === false) continue; e.append(c.nodeType ? c : document.createTextNode(String(c))); }
+  return e;
+};
+const toast = (m) => { const t = h("div", { class: "toast", role: "status", text: m }); document.body.append(t); setTimeout(() => t.remove(), 3400); };
+const run = async (p) => { const { data, error } = await p; if (error) throw error; return data; };
+const oops = (e) => { console.error(e); toast(e?.message ? "Sorry: " + e.message : "Something went wrong"); };
+const num = (v) => { const n = parseFloat(String(v ?? "").replace(",", ".")); return isFinite(n) ? n : 0; };
+const fmtN = (n, d = 0) => (Math.round(n * 10 ** d) / 10 ** d).toLocaleString();
+const fmtDate = (s, opt = { weekday: "short", month: "short", day: "numeric", year: "numeric" }) => s ? new Date(s).toLocaleDateString(undefined, opt) : "Date not set";
+const fmtTime = (s) => s ? new Date(s).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "";
+const go = (hash) => { if (location.hash === hash) render(); else location.hash = hash; };
+const field = (label, input, hint) => h("label", {}, label, input, hint ? h("span", { class: "note", text: hint }) : null);
+const inp = (attrs) => h("input", { type: "text", ...attrs });
+const sel = (opts, value, attrs = {}) => { const s = h("select", attrs); for (const o of opts) { const [v, l] = Array.isArray(o) ? o : [o, o]; s.append(h("option", { value: v, text: l, selected: String(v) === String(value) || null })); } return s; };
+const empty = (title, text, ...actions) => h("div", { class: "empty" }, h("h3", { text: title }), text ? h("p", { class: "note", text }) : null, h("div", { class: "row" }, actions));
+const myRole = (orgId) => S.orgs.find((o) => o.id === orgId)?.role || null;
+const isLeader = (orgId) => ["admin", "leader"].includes(myRole(orgId));
+const cleanup = () => { for (const ch of S.live) try { sb.removeChannel(ch); } catch {} S.live = []; };
+const publicUrl = (path) => path ? (/^https?:/.test(path) ? path : sb.storage.from("media").getPublicUrl(path).data.publicUrl) : null;
+async function upload(file) {
+  if (!S.user) throw new Error("Sign in to upload");
+  if (file.size > 8 * 1024 * 1024) throw new Error("Please choose a picture under 8 MB");
+  const path = `${S.user.id}/${Date.now()}-${file.name.replace(/[^\w.-]+/g, "_")}`;
+  await run(sb.storage.from("media").upload(path, file, { upsert: false, contentType: file.type }));
+  return path;
+}
+const copy = async (text) => { try { await navigator.clipboard.writeText(text); toast("Copied"); } catch { prompt("Copy this:", text); } };
+const wa = (text) => "https://wa.me/?text=" + encodeURIComponent(text);
+
+// ---------- event knowledge ----------
+const KINDS = [
+  ["Sunday Feast", "Weekly program with kirtan, class and feast"],
+  ["Janmashtami", "Appearance of Lord Krishna"],
+  ["Radhastami", "Appearance of Srimati Radharani"],
+  ["Gaura Purnima", "Appearance of Sri Caitanya Mahaprabhu"],
+  ["Govardhan Puja", "Annakuta, hill of prasadam"],
+  ["Ratha Yatra", "Chariot festival, parade and fair"],
+  ["Nrsimha Caturdasi", "Appearance of Lord Nrsimhadeva"],
+  ["Diwali", "Festival of lights, Damodara month"],
+  ["Bhakti Vriksha", "Small group gathering in a home"],
+  ["Home program", "Kirtan and prasadam at a devotee's home"],
+  ["Kirtan festival", "Extended kirtan program"],
+  ["Book festival", "Book table, distribution and outreach"],
+  ["Other", "Any other program"],
+];
+const FASTING = {
+  "Janmashtami": "Traditionally devotees fast until midnight, then the feast is served after the midnight arati. Plan a light fast-day menu (no grains or beans) for anyone who needs to eat earlier.",
+  "Radhastami": "Traditionally devotees fast until noon. Serve the feast after the noon arati.",
+  "Gaura Purnima": "Traditionally devotees fast until moonrise. Plan the feast for after moonrise in your location.",
+  "Nrsimha Caturdasi": "Traditionally devotees fast until dusk. Plan the feast for after sunset.",
+  "Ekadasi": "No grains or beans on Ekadasi. Break the fast the next day within the local break-fast window.",
+};
+const tier = (n) => n <= 30 ? ["Intimate", "5 to 30 people"] : n <= 200 ? ["Community", "30 to 200 people"] : n <= 1500 ? ["Festival", "200 to 1,500 people"] : ["Grand", "1,500 people and more"];
+
+// Calculation engine: headcount x per-person rate x adjustments. Defaults are editable per event in settings.
+function calc(ev) {
+  const s = ev.settings || {};
+  const N = Math.max(0, Math.round(num(ev.expected)));
+  const kids = Math.round(N * num(ev.kids_pct ?? 15) / 100), adults = N - kids;
+  const hours = num(ev.hours) || 3;
+  const buffer = num(s.buffer ?? (ev.kind === "Sunday Feast" ? 15 : 10)) / 100;
+  const plates = Math.ceil((adults + 0.5 * kids) * (1 + buffer));
+  const hot = !!s.hot;
+  const waterGal = N * hours / 8 * (hot ? 1.5 : 1);
+  const perCar = ev.setting === "rural" ? 1.75 : ev.setting === "urban" ? 3 : 2.75;
+  const cars = Math.ceil(N / perCar);
+  const toilets = N < 50 ? (N >= 20 ? 1 : 0) : Math.ceil(N / 50);
+  const accessible = toilets ? Math.max(1, Math.ceil(toilets * 0.05)) : 0;
+  const vol = {
+    Kitchen: Math.max(1, Math.ceil(plates / 40)),
+    Serving: Math.max(1, Math.ceil(N / 50)),
+    Greeting: Math.max(1, Math.ceil(N / 100)),
+    Parking: cars > 20 ? Math.ceil(cars / 75) : 0,
+    Cleanup: Math.max(1, Math.ceil(N / 75)),
+  };
+  return {
+    N, kids, adults, plates, hours, buffer, cars, acres: cars / 150, toilets, accessible,
+    waterGal, waterCases: Math.ceil(waterGal * 128 / 16.9 / 24),
+    riceKg: plates * 0.065, sabjiKg: plates * 0.113, dalL: plates * 0.27,
+    plateSets: Math.ceil(plates * 1.1), trashBags: Math.ceil(N / 25) + 2,
+    vol, volTotal: Object.values(vol).reduce((a, b) => a + b, 0),
+  };
+}
+
+function starterTasks(ev) {
+  const n = num(ev.expected), big = n > 200, pub = ev.visibility === "public";
+  const T = [
+    ["Logistics", "Confirm venue and access times", -30],
+    ["Logistics", "Plan parking and signs", -14, n > 40],
+    ["Logistics", "Drinking water and containers", -7],
+    ["Logistics", "Restrooms: count and accessible unit", -14, n > 50],
+    ["Logistics", "Sound system, kirtan instruments, lights", -7],
+    ["Logistics", "City permits (park, street, food, noise)", -45, big || ev.kind === "Ratha Yatra"],
+    ["Logistics", "Insurance certificate for the venue", -30, big],
+    ["Logistics", "First aid kit and emergency contacts", -3],
+    ["Prasadam", "Choose the menu", -21],
+    ["Prasadam", "Shopping list and orders", -7],
+    ["Prasadam", "Cooking schedule and cooks", -7],
+    ["Prasadam", "Plates, cups, spoons, napkins, serving tables", -5],
+    ["Deities", "Garlands and flowers ordered", -5],
+    ["Deities", "Altar decoration and arati schedule", -3],
+    ["People", "Choose team leaders and assistants", -21],
+    ["People", "Volunteer call", -14],
+    ["Outreach", "Flyer or invitation", -21],
+    ["Outreach", "Post the guest page and RSVP link", -14, ev.visibility !== "private"],
+    ["Outreach", "Book table and distributors", -7, n > 30],
+    ["Clean-up", "Clean-up crew and trash plan", -3],
+  ];
+  const d = ev.starts_at ? new Date(ev.starts_at) : null;
+  return T.filter((t) => t[3] !== false).map((t, i) => ({
+    event_id: ev.id, area: t[0], title: t[1], sort: i,
+    due: d ? new Date(d.getTime() + t[2] * 864e5).toISOString().slice(0, 10) : null,
+  }));
+}
+const starterTeams = (ev) => {
+  const c = calc(ev);
+  return Object.entries(c.vol).filter(([, v]) => v > 0).map(([k, v]) => ({ event_id: ev.id, name: k, notes: `About ${v} volunteer${v > 1 ? "s" : ""} suggested` }));
+};
+
+// ---------- weather and places (Open-Meteo, free, no key) ----------
+async function geocode(q) {
+  if (!q) return null;
+  const r = await fetch("https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&name=" + encodeURIComponent(q.split(",")[0].trim()));
+  const j = await r.json();
+  const g = j.results?.[0];
+  return g ? { lat: g.latitude, lng: g.longitude, label: [g.name, g.admin1, g.country_code].filter(Boolean).join(", ") } : null;
+}
+const WX = { 0: "Clear", 1: "Mostly clear", 2: "Partly cloudy", 3: "Cloudy", 45: "Fog", 48: "Fog", 51: "Drizzle", 53: "Drizzle", 55: "Drizzle", 61: "Rain", 63: "Rain", 65: "Heavy rain", 71: "Snow", 73: "Snow", 75: "Heavy snow", 80: "Showers", 81: "Showers", 82: "Storms", 95: "Thunderstorm", 96: "Thunderstorm", 99: "Thunderstorm" };
+async function weatherBox(lat, lng, dateISO) {
+  const box = h("div", { class: "stack" }, h("p", { class: "note", text: "Checking the forecast…" }));
+  if (lat == null || lng == null) { box.replaceChildren(h("p", { class: "note", text: "Add a city or address to see the weather." })); return box; }
+  try {
+    const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&daily=weathercode,temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=16&timezone=auto&temperature_unit=fahrenheit`);
+    const j = await r.json();
+    const day = dateISO ? dateISO.slice(0, 10) : null;
+    const strip = h("div", { class: "wx" });
+    let hit = null;
+    j.daily.time.forEach((t, i) => {
+      const d = { t, code: j.daily.weathercode[i], hi: j.daily.temperature_2m_max[i], lo: j.daily.temperature_2m_min[i], rain: j.daily.precipitation_probability_max[i] };
+      if (t === day) hit = d;
+      strip.append(h("div", { class: t === day ? "hit" : null }, fmtDate(t + "T12:00", { weekday: "short", month: "short", day: "numeric" }), h("b", { text: `${Math.round(d.hi)}° / ${Math.round(d.lo)}°` }), WX[d.code] || "", h("span", { style: "display:block", text: `${d.rain ?? 0}% rain` })));
+    });
+    const msg = hit
+      ? h("p", { class: hit.rain >= 40 || hit.hi >= 92 ? "caution" : "info" }, `Event day: ${WX[hit.code] || "Weather"}, ${Math.round(hit.hi)}°F high, ${hit.rain}% chance of rain.`, hit.rain >= 40 ? " Plan tents or an indoor fallback." : "", hit.hi >= 92 ? " Hot day: plan extra water and shade." : "")
+      : h("p", { class: "note", text: day ? "The event is more than 16 days away. The forecast will appear here closer to the day." : "Showing the next 16 days." });
+    box.replaceChildren(msg, strip, h("p", { class: "note", text: "Forecast from Open-Meteo. Weather can change; check again the day before." }));
+  } catch { box.replaceChildren(h("p", { class: "note", text: "The forecast could not be loaded right now." })); }
+  return box;
+}
+
+// ---------- auth and profile ----------
+async function loadMe() {
+  if (!sb) return;
+  const { data } = await sb.auth.getSession();
+  S.user = data.session?.user || null;
+  if (!S.user) { S.profile = null; S.orgs = []; S.appAdmin = false; return; }
+  const [prof, mem, adm] = await Promise.all([
+    sb.from("profiles").select("*").eq("id", S.user.id).maybeSingle(),
+    sb.from("org_members").select("role, orgs(*)").eq("user_id", S.user.id),
+    sb.from("app_admins").select("user_id").eq("user_id", S.user.id).maybeSingle(),
+  ]);
+  S.profile = prof.data || { id: S.user.id, name: S.user.email, status: "online", plan: "free" };
+  S.orgs = (mem.data || []).filter((m) => m.orgs).map((m) => ({ ...m.orgs, role: m.role }));
+  S.appAdmin = !!adm.data;
+}
+const presence = (p) => {
+  if (!p) return ["away", "Away"];
+  const fresh = p.last_seen && Date.now() - new Date(p.last_seen).getTime() < 6 * 60e3;
+  if (p.status === "hidden" || !fresh) return ["away", "Away"];
+  if (p.status === "busy") return ["busy", p.busy_minutes ? `Busy, replies in about ${p.busy_minutes} min` : "Busy"];
+  if (p.status === "away") return ["away", "Away"];
+  return ["online", "Online"];
+};
+async function setStatus(status, busy) {
+  try {
+    await run(sb.from("profiles").update({ status, busy_minutes: busy || null, last_seen: new Date().toISOString() }).eq("id", S.user.id));
+    S.profile.status = status; S.profile.busy_minutes = busy || null; drawWho(); toast("Status updated");
+  } catch (e) { oops(e); }
+}
+function drawWho() {
+  const who = document.getElementById("who");
+  who.replaceChildren();
+  if (!sb) return;
+  if (!S.user) { who.append(h("a", { class: "btn small primary", href: "#/" }, "Sign in")); return; }
+  const [cls] = presence({ ...S.profile, last_seen: new Date().toISOString() });
+  const s = sel([["online", "Online"], ["busy", "Busy"], ["away", "Away"], ["hidden", "Hide my status"]], S.profile.status, { "aria-label": "My status", class: "small", style: "min-height:38px;width:auto;background:#fffdf8;color:#3b2a20" });
+  s.onchange = () => {
+    if (s.value === "busy") { const m = prompt("About how many minutes until you can reply?", "30"); setStatus("busy", Math.max(1, Math.round(num(m))) || 30); }
+    else setStatus(s.value);
+  };
+  if (S.orgs.length) {
+    const cur = (location.hash.match(/#\/org\/([^/]+)/) || [])[1] || "";
+    const g = sel([["", S.orgs.length > 1 ? "Switch group…" : "My group…"], ...S.orgs.map((o) => [o.id, o.name])], cur, { "aria-label": "Switch group", style: "min-height:38px;width:auto;max-width:200px;background:#fffdf8;color:#3b2a20" });
+    g.onchange = () => { if (g.value) go("#/org/" + g.value); };
+    who.append(g);
+  }
+  who.append(h("span", { class: "dot " + cls, title: "My status" }), s, h("button", { class: "btn small ghost on-blue", onclick: async () => { await sb.auth.signOut(); S.user = null; drawWho(); go("#/"); } }, "Sign out"));
+}
+setInterval(() => { if (S.user && sb) sb.from("profiles").update({ last_seen: new Date().toISOString() }).eq("id", S.user.id).then(() => {}); }, 120e3);
+
+async function acceptInvite() {
+  const code = localStorage.getItem("fs_invite"); localStorage.removeItem("fs_invite");
+  if (!code) return go("#/");
+  try { const id = await run(sb.rpc("join_invite", { code })); await loadMe(); drawWho(); toast("Welcome! You've joined " + (S.orgs.find((o) => o.id === id)?.name || "the group")); go("#/org/" + id); }
+  catch (e) { app.replaceChildren(h("div", { class: "pad" }, empty("Couldn't join", e.message, h("a", { class: "btn primary", href: "#/" }, "Go home")))); }
+}
+
+// ---------- router ----------
+function parse() {
+  const raw = location.hash.replace(/^#\/?/, "");
+  const [path, qs] = raw.split("?");
+  return { parts: path.split("/").filter(Boolean).map(decodeURIComponent), q: new URLSearchParams(qs || "") };
+}
+async function render() {
+  cleanup();
+  const { parts, q } = parse();
+  const top = parts[0] || "";
+  document.querySelectorAll("#nav a").forEach((a) => a.setAttribute("aria-current", (a.getAttribute("href") === "#/" + top || (top === "" && a.getAttribute("href") === "#/")) ? "page" : "false"));
+  window.scrollTo(0, 0);
+  if (!sb) return renderSetup();
+  try {
+    if (top === "e") return await renderGuest(parts[1]);
+    if (top === "recipes") return await renderRecipes(q);
+    if (top === "recipe") return await renderRecipe(parts[1]);
+    if (top === "recipe-new") return await renderRecipeForm(null);
+    if (top === "recipe-edit") return await renderRecipeForm(parts[1]);
+    if (top === "calendar") return await renderCalendar();
+    if (top === "support") return renderSupport();
+    if (top === "archive-file") return renderArchiveFile();
+    if (top === "join") { localStorage.setItem("fs_invite", parts[1] || ""); if (!S.user) return renderSignIn(); return await acceptInvite(); }
+    if (!S.user) return renderSignIn();
+    if (localStorage.getItem("fs_invite")) return await acceptInvite();
+    if (top === "org-new") return renderOrgNew();
+    if (top === "org") return await renderOrg(parts[1], parts[2] || "events");
+    if (top === "event-new") return await renderEventForm(parts[1], null);
+    if (top === "event") return await renderEvent(parts[1], parts[2] || "plan");
+    if (top === "save") return await renderSave(q);
+    if (top === "inbox") return await renderInbox();
+    if (top === "archive") return await renderArchive();
+    return await renderHome();
+  } catch (e) {
+    oops(e);
+    app.replaceChildren(h("div", { class: "pad" }, empty("This page could not open", e.message || "Please try again.", h("a", { class: "btn primary", href: "#/" }, "Go home"))));
+  }
+}
+
+function renderSetup() {
+  app.replaceChildren(h("div", { class: "head" }, h("h1", { text: "Festival Seva is almost ready" }), h("p", { class: "note", text: "The database connection is not set yet. Add the Supabase project URL and anon key to config.js, then reload." })));
+}
+
+const PROVIDERS = { google: "Continue with Google", github: "Continue with GitHub", azure: "Continue with Microsoft", apple: "Continue with Apple", facebook: "Continue with Facebook" };
+function renderSignIn() {
+  const pending = localStorage.getItem("fs_invite");
+  const oauth = (C.providers || []).filter((p) => PROVIDERS[p]).map((p) => h("button", { type: "button", class: "btn ghost", style: "width:100%", onclick: async () => {
+    try { await run(sb.auth.signInWithOAuth({ provider: p, options: { redirectTo: location.origin + "/" + location.hash } })); } catch (e) { oops(e); }
+  } }, PROVIDERS[p]));
+  const email = inp({ type: "email", required: true, autocomplete: "email", placeholder: "you@example.com" });
+  const btn = h("button", { class: "btn primary", type: "submit" }, "Email me a sign-in link");
+  const out = h("div");
+  const f = h("form", { class: "f panel", onsubmit: async (e) => {
+    e.preventDefault(); btn.disabled = true;
+    try {
+      await run(sb.auth.signInWithOtp({ email: email.value.trim(), options: { emailRedirectTo: location.origin + "/" + location.hash } }));
+      out.replaceChildren(h("p", { class: "info", text: "Check your email for the sign-in link. You can close this tab after you click it." }));
+    } catch (er) { oops(er); } finally { btn.disabled = false; }
+  } }, h("h2", { text: "Sign in" }), pending ? h("p", { class: "info", text: "You've been invited to a group. Sign in or create your account to join." }) : null,
+    oauth, oauth.length ? h("p", { class: "note", style: "text-align:center", text: "or use your email" }) : null,
+    field("Email", email), btn, out, h("p", { class: "note", text: "No password needed. New here? The same link creates your account. Each email is one account; signing in with Google using the same email opens the same account." }));
+  app.replaceChildren(
+    h("div", { class: "head" }, h("h1", { text: "Plan festivals with ease and devotion" }), h("p", { class: "sub", text: "From a Bhakti Vriksha gathering of ten to a Janmashtami for thousands: prasadam, teams, guests, chat and donations in one place." })),
+    h("div", { class: "cols" }, f, h("div", { class: "stack" },
+      feature("Prasadam that adds up", "Menus, recipes and shopping lists scaled to your headcount."),
+      feature("Teams and seva", "Leaders, assistants, tasks and who is online or busy."),
+      feature("Guests welcomed", "A guest page with RSVP, a question helper and ways to give."),
+      feature("Free for simple programs", "Supporters keep it growing for $1 a month."))));
+}
+const feature = (t, d) => h("div", { class: "card" }, h("h3", { text: t }), h("p", { class: "note", text: d }));
+
+// ---------- home ----------
+async function renderHome() {
+  const ids = S.orgs.map((o) => o.id);
+  const evs = ids.length ? await run(sb.from("events").select("*").in("org_id", ids).order("starts_at", { ascending: true })) : [];
+  const now = Date.now() - 864e5;
+  const upcoming = evs.filter((e) => !e.archived_at).filter((e) => !e.starts_at || new Date(e.starts_at).getTime() >= now);
+  const name = S.profile?.name || "";
+  app.replaceChildren(
+    h("div", { class: "head" }, h("h1", { text: `Hare Krishna${name ? ", " + name.split(" ")[0] : ""}` }), h("p", { class: "sub", text: "Your groups and coming programs." })),
+    !S.orgs.length ? empty("Start with your group", "A group is your temple, centre or Bhakti Vriksha. Create one, or join with an invite code from your organizer.", h("a", { class: "btn primary", href: "#/org-new" }, "Create a group"), joinBox()) :
+    h("div", { class: "stack" },
+      h("section", { class: "stack" }, h("div", { class: "spread" }, h("h2", { text: "Coming up" }), S.orgs.some((o) => isLeader(o.id)) ? h("a", { class: "btn primary", href: "#/event-new/" + (S.orgs.find((o) => isLeader(o.id))).id }, "+ New program") : null),
+        upcoming.length ? h("div", { class: "grid" }, upcoming.map(eventCard)) : h("p", { class: "note", text: "No programs planned yet." })),
+      h("section", { class: "stack" }, h("div", { class: "spread" }, h("h2", { text: "My groups" }), h("div", { class: "row" }, h("a", { class: "btn ghost", href: "#/org-new" }, "+ New group"), joinBox())),
+        h("div", { class: "grid" }, S.orgs.map((o) => h("a", { class: "card", href: "#/org/" + o.id }, h("span", { class: "kick", text: o.tradition || "Group" }), h("h3", { text: o.name }), h("span", { class: "note", text: [o.city, o.role === "admin" ? "You are an admin" : o.role === "leader" ? "You are a leader" : "Member"].filter(Boolean).join(" · ") }))))),
+      h("section", { class: "cols3" },
+        h("a", { class: "card", href: "#/recipes" }, h("h3", { text: "Prasadam recipes" }), h("p", { class: "note", text: "Shared, rated and scaled for festivals." })),
+        h("a", { class: "card", href: "#/save" }, h("h3", { text: "Smart save" }), h("p", { class: "note", text: "Save a link or note from any app or AI chat, filed where it belongs." })),
+        h("a", { class: "card", href: "#/archive" }, h("h3", { text: "Festival archive" }), h("p", { class: "note", text: "Past programs, saved files, and reuse as a template." })),
+        h("a", { class: "card", href: "#/calendar" }, h("h3", { text: "Festival calendar" }), h("p", { class: "note", text: "Public programs nearby and Vaishnava calendar links." })),
+        S.appAdmin ? h("a", { class: "card", href: "#/inbox" }, h("h3", { text: "Feedback inbox" }), h("p", { class: "note", text: "Requests and ideas from users." })) : null)));
+}
+const eventCard = (e) => {
+  const org = S.orgs.find((o) => o.id === e.org_id);
+  return h("a", { class: "card", href: "#/event/" + e.id }, h("span", { class: "kick", text: `${e.kind} · ${tier(num(e.expected))[0]}` }), h("h3", { text: e.title }),
+    h("span", { class: "note", text: `${fmtDate(e.starts_at)}${e.starts_at ? " · " + fmtTime(e.starts_at) : ""}` }), h("span", { class: "note", text: [e.venue || e.city, org?.name].filter(Boolean).join(" · ") }),
+    h("div", { class: "row" }, h("span", { class: "badge sky", text: `${num(e.expected)} expected` }), h("span", { class: "badge", text: e.visibility })));
+};
+function joinBox() {
+  const code = inp({ placeholder: "Invite code", "aria-label": "Invite code", style: "width:150px;text-transform:uppercase" });
+  return h("form", { class: "row", onsubmit: async (e) => {
+    e.preventDefault(); if (!code.value.trim()) return;
+    try { const id = await run(sb.rpc("join_org", { code: code.value.trim() })); await loadMe(); toast("Welcome to the group"); go("#/org/" + id); } catch (er) { oops(er); }
+  } }, code, h("button", { class: "btn ghost", type: "submit" }, "Join"));
+}
+
+// ---------- groups ----------
+function renderOrgNew() {
+  const name = inp({ required: true, placeholder: "ISKCON Dallas, Bhakti Vriksha North…" });
+  const trad = sel(["ISKCON", "Other Hindu temple", "Cultural group", "Other"], "ISKCON");
+  const city = inp({ placeholder: "City, State" });
+  app.replaceChildren(h("div", { class: "head" }, h("h1", { text: "Create a group" })),
+    h("form", { class: "f panel", style: "max-width:640px", onsubmit: async (e) => {
+      e.preventDefault();
+      try {
+        const g = await geocode(city.value).catch(() => null);
+        const o = await run(sb.from("orgs").insert({ name: name.value.trim(), tradition: trad.value, city: city.value.trim() || null, lat: g?.lat, lng: g?.lng, created_by: S.user.id }).select().single());
+        await loadMe(); toast("Group created"); go("#/org/" + o.id);
+      } catch (er) { oops(er); }
+    } }, field("Group name", name), field("Tradition", trad), field("City", city, "Used for the festival calendar and weather."), h("button", { class: "btn primary", type: "submit" }, "Create group")));
+}
+
+async function renderOrg(id, tab) {
+  const org = await run(sb.from("orgs").select("*").eq("id", id).single());
+  const lead = isLeader(id), admin = myRole(id) === "admin";
+  const tabs = [["events", "Programs"], ["people", "People"], ["chat", "Chat"], ["give", "Donations"], ["suppliers", "Suppliers"], ["garlands", "Garlands"], ["saved", "Saved"], ["archive", "Archive"]];
+  const body = h("div", { class: "stack" });
+  app.replaceChildren(
+    h("div", { class: "head" }, h("span", { class: "kick", text: org.tradition }), h("h1", { text: org.name }), org.city ? h("p", { class: "note", text: org.city }) : null),
+    h("nav", { class: "tabs", "aria-label": "Group sections" }, tabs.map(([k, l]) => h("a", { href: `#/org/${id}/${k}`, "aria-current": k === tab ? "page" : "false" }, l))), body);
+  if (tab === "events") {
+    const evs = (await run(sb.from("events").select("*").eq("org_id", id).order("starts_at", { ascending: false }))).filter((e) => !e.archived_at);
+    body.append(h("div", { class: "spread" }, h("h2", { text: "Programs" }), lead ? h("a", { class: "btn primary", href: "#/event-new/" + id }, "+ New program") : null),
+      evs.length ? h("div", { class: "grid" }, evs.map(eventCard)) : empty("No programs yet", lead ? "Plan your first program; the setup takes about two minutes." : "Your leaders haven't added programs yet."));
+  }
+  if (tab === "people") await orgPeople(org, body, admin);
+  if (tab === "chat") body.append(await chatView({ orgId: id, eventId: null, title: "Group chat" }));
+  if (tab === "give") await giveEditor(org, body, admin);
+  if (tab === "suppliers") await suppliersView(org, body);
+  if (tab === "garlands") await garlandsView(org, body);
+  if (tab === "saved") await savedList(body, { org_id: id });
+  if (tab === "archive") await archiveList(body, [id]);
+}
+
+async function orgPeople(org, body, admin) {
+  const mem = await run(sb.from("org_members").select("user_id, role").eq("org_id", org.id));
+  const profs = mem.length ? await run(sb.from("profiles").select("id,name,status,busy_minutes,last_seen,phone").in("id", mem.map((m) => m.user_id))) : [];
+  const P = Object.fromEntries(profs.map((p) => [p.id, p]));
+  const invite = `${C.siteUrl || location.origin}/#/  (invite code ${org.invite_code})`;
+  body.append(
+    admin ? await inviteLinks(org) : null,
+    h("div", { class: "panel" }, h("h2", { text: admin ? "Quick invite code (members)" : "Invite people" }),
+      h("p", {}, "Invite code: ", h("strong", { style: "font-size:22px;letter-spacing:.08em", text: org.invite_code })),
+      h("p", { class: "note", text: "New members sign in, then enter this code on the home page." }),
+      h("div", { class: "row" }, h("button", { class: "btn ghost small", onclick: () => copy(org.invite_code) }, "Copy code"),
+        h("a", { class: "btn ghost small", href: wa(`Hare Krishna! Join ${org.name} on Festival Seva: ${invite}`), target: "_blank", rel: "noopener" }, "Share on WhatsApp"))),
+    h("div", { class: "panel" }, h("h2", { text: `Members (${mem.length})` }),
+      h("ul", { class: "list" }, mem.map((m) => {
+        const p = P[m.user_id]; const [cls, label] = presence(p);
+        const role = admin && m.user_id !== S.user.id ? sel([["admin", "Admin"], ["leader", "Leader"], ["member", "Member"]], m.role, { "aria-label": "Role", style: "width:auto" }) : h("span", { class: "badge", text: m.role });
+        if (role.tagName === "SELECT") role.onchange = async () => { try { await run(sb.from("org_members").update({ role: role.value }).eq("org_id", org.id).eq("user_id", m.user_id)); toast("Role updated"); } catch (e) { oops(e); } };
+        return h("li", {}, h("span", { class: "dot " + cls }), h("div", { class: "grow" }, h("strong", { text: p?.name || "Member" }), h("span", { class: "note", style: "display:block", text: label })), role);
+      }))),
+    admin ? h("div", { class: "panel" }, h("h2", { text: "Group settings" }), orgSettings(org)) : null);
+}
+async function inviteLinks(org) {
+  const list = await run(sb.from("invites").select("*").eq("org_id", org.id).order("created_at", { ascending: false }));
+  const link = (i) => `${C.siteUrl || location.origin}/#/join/${i.code}`;
+  const role = sel([["member", "Member"], ["leader", "Leader (plans programs)"], ["admin", "Admin (full control)"]], "member");
+  const label = inp({ placeholder: "For: kitchen volunteers, co-admin Radha…" });
+  const uses = inp({ type: "number", min: 1, placeholder: "No limit" });
+  const days = sel([["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["", "Never expires"]], "30");
+  const live = list.filter((i) => (!i.expires_at || new Date(i.expires_at) > new Date()) && (!i.max_uses || i.uses < i.max_uses));
+  return h("div", { class: "panel" }, h("h2", { text: "Invite links" }),
+    h("p", { class: "note", text: "Make a link for each role. People who open it sign in (Google or email) and join with that role. Use \"Admin\" to add another admin." }),
+    h("form", { class: "f", onsubmit: async (e) => {
+      e.preventDefault();
+      try { const i = await run(sb.from("invites").insert({ org_id: org.id, role: role.value, label: label.value.trim() || null, max_uses: Math.round(num(uses.value)) || null, expires_at: days.value ? new Date(Date.now() + num(days.value) * 864e5).toISOString() : null, created_by: S.user.id }).select().single());
+        await copy(link(i)); render(); } catch (er) { oops(er); }
+    } }, h("div", { class: "two" }, field("Role", role), field("Label", label), field("How many people", uses), field("Expires", days)), h("button", { class: "btn primary", type: "submit" }, "Create and copy link")),
+    live.length ? h("ul", { class: "list" }, live.map((i) => h("li", {}, h("span", { class: "badge" + (i.role === "admin" ? " red" : i.role === "leader" ? " sky" : ""), text: i.role }),
+      h("div", { class: "grow" }, h("strong", { text: i.label || "Invite link" }), h("span", { class: "note", style: "display:block", text: `Used ${i.uses}${i.max_uses ? " of " + i.max_uses : ""} · ${i.expires_at ? "expires " + fmtDate(i.expires_at, { month: "short", day: "numeric" }) : "no expiry"}` })),
+      h("button", { class: "btn ghost small", onclick: () => copy(link(i)) }, "Copy"),
+      h("a", { class: "btn ghost small", href: wa(`Hare Krishna! Join ${org.name} on Festival Seva as ${i.role}: ${link(i)}`), target: "_blank", rel: "noopener" }, "WhatsApp"),
+      h("button", { class: "btn ghost small danger", onclick: async () => { try { await run(sb.from("invites").delete().eq("code", i.code)); render(); } catch (e) { oops(e); } } }, "Turn off")))) : h("p", { class: "note", text: "No active invite links." }));
+}
+function orgSettings(org) {
+  const name = inp({ value: org.name }), city = inp({ value: org.city || "" });
+  return h("form", { class: "f", onsubmit: async (e) => {
+    e.preventDefault();
+    try { const g = city.value !== org.city ? await geocode(city.value).catch(() => null) : null;
+      await run(sb.from("orgs").update({ name: name.value.trim(), city: city.value.trim(), ...(g ? { lat: g.lat, lng: g.lng } : {}) }).eq("id", org.id)); await loadMe(); toast("Saved"); render(); } catch (er) { oops(er); }
+  } }, h("div", { class: "two" }, field("Name", name), field("City", city)), h("button", { class: "btn ghost", type: "submit" }, "Save"));
+}
+
+// ---------- donations ----------
+const GIVE_KINDS = [["zelle", "Zelle"], ["venmo", "Venmo"], ["cashapp", "Cash App"], ["card", "Card or online link"], ["check", "Check"], ["bank", "Bank transfer"], ["qr", "QR code only"], ["other", "Other"]];
+const giveLabel = (k) => (GIVE_KINDS.find((g) => g[0] === k) || [k, k])[1];
+function giveCard(m) {
+  const link = m.kind === "venmo" && m.value ? "https://venmo.com/" + m.value.replace(/^@/, "") : m.kind === "cashapp" && m.value ? "https://cash.app/" + (m.value.startsWith("$") ? m.value : "$" + m.value) : m.kind === "card" && /^https?:/.test(m.value || "") ? m.value : null;
+  return h("div", { class: "card" }, h("span", { class: "kick", text: giveLabel(m.kind) }), h("h3", { text: m.label || giveLabel(m.kind) }),
+    m.value ? h("p", { style: "white-space:pre-line;font-weight:600", text: m.value }) : null,
+    m.image_path ? h("img", { class: "qr", src: publicUrl(m.image_path), alt: `${giveLabel(m.kind)} QR code` }) : null,
+    m.note ? h("p", { class: "note", text: m.note }) : null,
+    h("div", { class: "row" }, link ? h("a", { class: "btn primary small", href: link, target: "_blank", rel: "noopener" }, "Open") : null, m.value ? h("button", { class: "btn ghost small", onclick: () => copy(m.value) }, "Copy") : null));
+}
+async function giveEditor(org, body, admin) {
+  const list = await run(sb.from("donation_methods").select("*").eq("org_id", org.id).order("created_at"));
+  body.append(h("div", { class: "spread" }, h("h2", { text: "Ways to give" }), h("p", { class: "note", text: "Public methods show on your guest pages. Bank details stay members-only." })),
+    list.length ? h("div", { class: "grid" }, list.map((m) => { const c = giveCard(m); if (m.members_only) c.prepend(h("span", { class: "badge red", text: "Members only" })); if (admin) c.append(h("button", { class: "btn ghost small danger", onclick: async () => { if (!confirm("Remove this donation method?")) return; try { await run(sb.from("donation_methods").delete().eq("id", m.id)); render(); } catch (e) { oops(e); } } }, "Remove")); return c; })) : h("p", { class: "note", text: "No donation methods yet." }));
+  if (!admin) return;
+  const kind = sel(GIVE_KINDS, "zelle"), label = inp({ placeholder: "Temple building fund" }), value = h("textarea", { placeholder: "Zelle email or phone, @venmo-name, $cashtag, link, or payee and mailing address" }), note = inp({ placeholder: "Memo: Janmashtami" });
+  const mo = h("input", { type: "checkbox" }), file = h("input", { type: "file", accept: "image/*" });
+  kind.onchange = () => { mo.checked = kind.value === "bank"; };
+  body.append(h("form", { class: "f panel", onsubmit: async (e) => {
+    e.preventDefault();
+    try {
+      const img = file.files[0] ? await upload(file.files[0]) : null;
+      await run(sb.from("donation_methods").insert({ org_id: org.id, kind: kind.value, label: label.value.trim() || null, value: value.value.trim() || null, note: note.value.trim() || null, image_path: img, members_only: mo.checked }));
+      toast("Added"); render();
+    } catch (er) { oops(er); }
+  } }, h("h3", { text: "Add a way to give" }), h("div", { class: "two" }, field("Type", kind), field("Name shown", label)), field("Details", value), field("Note for givers", note),
+    field("QR code picture (optional)", file), h("label", { class: "check" }, mo, "Members only (use for bank account and routing numbers)"),
+    h("p", { class: "caution note", text: "Double-check every number before saving. Givers send money to exactly what is shown here." }), h("button", { class: "btn primary", type: "submit" }, "Add")));
+}
+
+// ---------- suppliers ----------
+const SUP_CATS = ["Groceries", "Produce", "Dairy", "Flowers and garlands", "Rentals (tents, tables)", "Sound and lights", "Printing", "Disposables", "Water", "Restrooms", "Transport", "Other"];
+async function suppliersView(org, body) {
+  const list = await run(sb.from("suppliers").select("*").eq("org_id", org.id).order("name"));
+  const q = inp({ type: "search", placeholder: "Search suppliers", "aria-label": "Search suppliers" });
+  const grid = h("div", { class: "grid" });
+  const draw = () => { const t = q.value.toLowerCase(); const l = list.filter((s) => !t || JSON.stringify(s).toLowerCase().includes(t)); grid.replaceChildren(...(l.length ? l.map((s) => supCard(s)) : [h("p", { class: "note", text: "No suppliers saved yet." })])); };
+  q.oninput = draw; draw();
+  body.append(h("div", { class: "spread" }, h("h2", { text: "Suppliers" }), h("div", { style: "width:min(320px,100%)" }, q)), grid, supForm(org, null));
+}
+function supCard(s) {
+  return h("div", { class: "card" }, h("span", { class: "kick", text: s.category }), h("h3", { text: s.name }),
+    s.contact ? h("p", { class: "note", text: s.contact }) : null, s.city ? h("p", { class: "note", text: s.city }) : null, s.notes ? h("p", { text: s.notes }) : null,
+    h("div", { class: "row" }, s.phone ? h("a", { class: "btn ghost small", href: "tel:" + s.phone }, "Call " + s.phone) : null, s.email ? h("a", { class: "btn ghost small", href: "mailto:" + s.email }, "Email") : null, s.url ? h("a", { class: "btn ghost small", href: s.url, target: "_blank", rel: "noopener" }, "Website") : null,
+      h("button", { class: "btn ghost small danger", onclick: async () => { if (!confirm("Remove " + s.name + "?")) return; try { await run(sb.from("suppliers").delete().eq("id", s.id)); render(); } catch (e) { oops(e); } } }, "Remove")));
+}
+function supForm(org, preset) {
+  const f = { name: inp({ required: true }), category: sel(SUP_CATS, preset?.category || "Groceries"), contact: inp({ placeholder: "Person to ask for" }), phone: inp({ type: "tel" }), email: inp({ type: "email" }), url: inp({ type: "url", placeholder: "https://" }), city: inp({}), notes: h("textarea", { placeholder: "Prices, minimum order, delivery days…" }) };
+  return h("form", { class: "f panel", onsubmit: async (e) => {
+    e.preventDefault();
+    try { await run(sb.from("suppliers").insert({ org_id: org.id, ...Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value.trim() || null])) })); toast("Supplier saved"); render(); } catch (er) { oops(er); }
+  } }, h("h3", { text: "Add a supplier" }), h("div", { class: "two" }, field("Name", f.name), field("Category", f.category), field("Contact person", f.contact), field("Phone", f.phone), field("Email", f.email), field("Website or order link", f.url), field("City", f.city)), field("Notes", f.notes), h("button", { class: "btn primary", type: "submit" }, "Save supplier"));
+}
+
+// ---------- garlands ----------
+const GARLAND_GUIDE = [
+  ["Small Deities (up to 12 in)", "8 to 14 in", "Thin single strand; small flowers like jasmine or mini carnations."],
+  ["Medium Deities (12 to 24 in)", "16 to 30 in", "Single or double strand; carnations, chrysanthemum petals, rose buds."],
+  ["Large Deities (over 24 in)", "30 to 48 in", "Thicker garland; marigold, carnation, rose; add tulasi only for Krishna and Visnu forms as your pujaris direct."],
+  ["Srila Prabhupada murti", "20 to 36 in", "Match the murti's size; ask your pujari."],
+  ["Guest or speaker", "36 to 42 in", "Standard welcome garland; marigold or carnation; never offered to Deities after wearing."],
+];
+async function garlandsView(org, body) {
+  const sizes = await run(sb.from("garland_sizes").select("*").eq("org_id", org.id).order("name"));
+  const nm = inp({ required: true, placeholder: "Sri Sri Radha Krishna" }), ln = inp({ type: "number", min: 1, step: "0.5", placeholder: "24" }), nt = inp({ placeholder: "Double strand, roses" });
+  body.append(
+    h("div", { class: "panel" }, h("h2", { text: "Garland guide" }), h("p", { class: "note", text: "Typical lengths (end to end, hanging). Measure your own Deities and save the sizes below." }),
+      h("table", {}, h("thead", {}, h("tr", {}, h("th", { text: "For" }), h("th", { text: "Length" }), h("th", { text: "Style" }))), h("tbody", {}, GARLAND_GUIDE.map((g) => h("tr", {}, g.map((c) => h("td", { text: c }))))))),
+    h("div", { class: "panel" }, h("h2", { text: "How to make a garland" }),
+      h("ol", { class: "steps" }, ["Gather a long needle (6 to 12 in), strong thread or fishing line, scissors, a damp cloth and fresh flowers.", "Cut a thread twice the finished length plus 8 in, double it and knot one end.", "Remove stems; pierce each flower through the centre of its base.", "Push flowers firmly together so no thread shows; alternate colours in a repeating pattern.", "Tie the ends securely, add a tassel or bow if your pujaris use one.", "Keep finished garlands cool under a damp cloth until offering. Flowers smelled by anyone are not offered."].map((s) => h("li", { text: s }))),
+      h("p", { class: "note", text: "Supplies: wholesale flower markets, florists and Indian grocery stores often take bulk orders with a few days' notice. Save the good ones in Suppliers under \"Flowers and garlands\"." })),
+    h("div", { class: "panel" }, h("h2", { text: "Our Deity and guest sizes" }),
+      sizes.length ? h("ul", { class: "list" }, sizes.map((z) => h("li", {}, h("strong", { style: "width:5em", text: z.length_in ? z.length_in + " in" : "" }), h("div", { class: "grow" }, h("strong", { text: z.name }), z.notes ? h("span", { class: "note", style: "display:block", text: z.notes }) : null),
+        h("button", { class: "btn ghost small", "aria-label": "Remove " + z.name, onclick: async () => { try { await run(sb.from("garland_sizes").delete().eq("id", z.id)); render(); } catch (e) { oops(e); } } }, "Remove")))) : h("p", { class: "note", text: "No sizes saved yet." }),
+      h("form", { class: "f", onsubmit: async (e) => { e.preventDefault(); try { await run(sb.from("garland_sizes").insert({ org_id: org.id, name: nm.value.trim(), length_in: num(ln.value) || null, notes: nt.value.trim() || null })); render(); } catch (er) { oops(er); } } },
+        h("div", { class: "two" }, field("For", nm), field("Length (inches)", ln), field("Style and notes", nt)), h("button", { class: "btn ghost", type: "submit" }, "Save size"))));
+}
+
+// ---------- events ----------
+async function renderEventForm(orgId, ev) {
+  const editing = !!ev;
+  orgId = orgId || ev?.org_id;
+  if (!isLeader(orgId)) { app.replaceChildren(empty("Leaders only", "Ask a group admin to make you a leader so you can plan programs.")); return; }
+  const org = S.orgs.find((o) => o.id === orgId);
+  let kind = ev?.kind || "Sunday Feast";
+  const title = inp({ required: true, value: ev?.title || "" });
+  const local = ev?.starts_at ? new Date(new Date(ev.starts_at).getTime() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 16) : "";
+  const when = h("input", { type: "datetime-local", value: local });
+  const hours = inp({ type: "number", min: 0.5, step: 0.5, value: ev?.hours ?? 3 });
+  const venue = inp({ value: ev?.venue || "", placeholder: "Temple hall, park pavilion, home" }), address = inp({ value: ev?.address || "" }), city = inp({ value: ev?.city || org?.city || "", placeholder: "City, State" });
+  const expected = inp({ type: "number", min: 1, value: ev?.expected ?? 50 }), kids = inp({ type: "number", min: 0, max: 100, value: ev?.kids_pct ?? 15 });
+  const setting = sel([["urban", "City (good transit)"], ["suburban", "Suburban"], ["rural", "Rural (most people drive)"]], ev?.setting || "suburban");
+  const vis = sel([["public", "Public: on the festival calendar"], ["unlisted", "Unlisted: anyone with the link"], ["members", "Members of the group"], ["private", "Private: leaders only"]], ev?.visibility || "members");
+  const desc = h("textarea", { placeholder: "What guests should know: program schedule, what to bring, dress, parking.", value: ev?.description || "" });
+  const hot = h("input", { type: "checkbox", checked: ev?.settings?.hot || null });
+  const kindBox = h("div", { class: "choices", role: "group", "aria-label": "Type of program" });
+  const preview = h("div", { class: "stats" });
+  const checkOut = h("div", { class: "stack" });
+  const draw = () => {
+    kindBox.replaceChildren(...KINDS.map(([k, d]) => h("button", { type: "button", class: "choice", "aria-pressed": k === kind ? "true" : "false", onclick: () => { kind = k; if (!title.value || KINDS.some(([x]) => title.value.startsWith(x))) title.value = k + (when.value ? " " + new Date(when.value).getFullYear() : ""); draw(); } }, h("strong", { text: k }), h("small", { text: d }))));
+    const c = calc({ kind, expected: expected.value, kids_pct: kids.value, hours: hours.value, setting: setting.value, settings: { hot: hot.checked } });
+    const [tn, td] = tier(c.N);
+    preview.replaceChildren(stat(tn, td), stat(fmtN(c.plates), "plates of prasadam"), stat(fmtN(c.waterGal, 1), "gallons of water"), stat(c.volTotal, "volunteers suggested"), stat(c.cars, "parking spaces"), stat(c.toilets || "Host", "restrooms"));
+  };
+  [expected, kids, hours, setting, hot, when].forEach((el) => el.addEventListener("input", draw));
+  draw();
+  const checkDate = async () => {
+    checkOut.replaceChildren(h("p", { class: "note", text: "Checking…" }));
+    const day = when.value ? when.value.slice(0, 10) : null;
+    const out = [];
+    if (day) {
+      const from = new Date(day + "T00:00"); const to = new Date(from.getTime() + 864e5);
+      const mine = await run(sb.from("events").select("id,title,starts_at,org_id").in("org_id", S.orgs.map((o) => o.id)).gte("starts_at", from.toISOString()).lt("starts_at", to.toISOString()));
+      const pub = await run(sb.from("events").select("id,title,starts_at,city").eq("visibility", "public").gte("starts_at", from.toISOString()).lt("starts_at", to.toISOString()));
+      const clashes = [...mine, ...pub.filter((p) => !mine.some((m) => m.id === p.id))].filter((x) => x.id !== ev?.id);
+      out.push(clashes.length ? h("div", { class: "caution" }, h("strong", { text: "Possible clash: " }), clashes.map((c) => `${c.title} (${fmtTime(c.starts_at)}${c.city ? ", " + c.city : ""})`).join("; ")) : h("p", { class: "info", text: "No other Festival Seva programs found on that day." }));
+    } else out.push(h("p", { class: "note", text: "Pick a date to check for clashes." }));
+    const g = await geocode(city.value).catch(() => null);
+    if (g) out.push(await weatherBox(g.lat, g.lng, day));
+    const q = encodeURIComponent(`events in ${city.value || "my city"} ${day || ""}`);
+    out.push(h("p", { class: "note" }, "Local events (big games, parades, other festivals) can affect parking and turnout. We can't check every local calendar, so please also look: ",
+      h("a", { href: "https://www.google.com/search?q=" + q, target: "_blank", rel: "noopener" }, "search the web"), ", ",
+      h("a", { href: "https://www.eventbrite.com/d/" + encodeURIComponent((city.value || "").split(",")[0].trim().toLowerCase().replace(/\s+/g, "-") || "online") + "/events/", target: "_blank", rel: "noopener" }, "Eventbrite"), ", and your city's events page."));
+    checkOut.replaceChildren(...out);
+  };
+  app.replaceChildren(h("div", { class: "head" }, h("span", { class: "kick", text: org?.name }), h("h1", { text: editing ? "Program settings" : "Plan a new program" })),
+    h("form", { class: "f", onsubmit: async (e) => {
+      e.preventDefault();
+      const btn = e.submitter; if (btn) btn.disabled = true;
+      try {
+        const g = (!editing || city.value !== ev.city) ? await geocode(city.value).catch(() => null) : null;
+        const row = { org_id: orgId, kind, title: title.value.trim(), starts_at: when.value ? new Date(when.value).toISOString() : null, hours: num(hours.value) || 3, venue: venue.value.trim() || null, address: address.value.trim() || null, city: city.value.trim() || null, expected: Math.round(num(expected.value)), kids_pct: Math.round(num(kids.value)), setting: setting.value, visibility: vis.value, description: desc.value.trim() || null, fasting: FASTING[kind] || null, settings: { ...(ev?.settings || {}), hot: hot.checked }, ...(g ? { lat: g.lat, lng: g.lng } : {}) };
+        if (editing) { await run(sb.from("events").update(row).eq("id", ev.id)); toast("Saved"); go("#/event/" + ev.id); return; }
+        const made = await run(sb.from("events").insert(row).select().single());
+        await run(sb.from("tasks").insert(starterTasks(made)));
+        await run(sb.from("teams").insert(starterTeams(made)));
+        toast("Program created with a starter checklist and teams"); go("#/event/" + made.id);
+      } catch (er) { oops(er); } finally { if (btn) btn.disabled = false; }
+    } },
+      h("fieldset", { class: "panel" }, h("legend", { text: "1. What kind of program?" }), kindBox),
+      h("fieldset", { class: "panel" }, h("legend", { text: "2. When and where" }), field("Title", title), h("div", { class: "two" }, field("Starts", when), field("Hours long", hours)),
+        h("div", { class: "two" }, field("Venue", venue), field("Address", address), field("City", city)),
+        h("div", { class: "row" }, h("button", { type: "button", class: "btn ghost", onclick: () => checkDate().catch(oops) }, "Check date, clashes and weather")), checkOut),
+      h("fieldset", { class: "panel" }, h("legend", { text: "3. How many people?" }), h("div", { class: "two" }, field("Expected guests", expected), field("Children (%)", kids), field("Setting", setting)),
+        h("label", { class: "check" }, hot, "Hot weather or outdoors in summer (more water)"), preview),
+      h("fieldset", { class: "panel" }, h("legend", { text: "4. Who can see it?" }), field("Visibility", vis), field("Description for guests", desc)),
+      h("div", { class: "row" }, h("button", { class: "btn primary", type: "submit" }, editing ? "Save changes" : "Create program"), h("a", { class: "btn ghost", href: editing ? "#/event/" + ev.id : "#/org/" + orgId }, "Cancel"))));
+}
+const stat = (b, s) => h("div", { class: "stat" }, h("b", { text: String(b) }), h("span", { text: s }));
+
+async function renderEvent(id, tab) {
+  const ev = await run(sb.from("events").select("*").eq("id", id).single());
+  const org = S.orgs.find((o) => o.id === ev.org_id);
+  const lead = isLeader(ev.org_id);
+  const tabs = [["plan", "Plan"], ["prasadam", "Prasadam"], ["tasks", "Checklist"], ["teams", "Teams"], ["guests", "Guests"], ["chat", "Chat"], ["saved", "Saved"]];
+  if (lead) tabs.push(["settings", "Settings"]);
+  const body = h("div", { class: "stack" });
+  app.replaceChildren(
+    h("div", { class: "head" }, h("span", { class: "kick" }, h("a", { href: "#/org/" + ev.org_id, text: org?.name || "Group" }), ` · ${ev.kind} · ${tier(num(ev.expected))[0]}`), h("h1", { text: ev.title }),
+      h("p", { class: "note", text: [fmtDate(ev.starts_at) + (ev.starts_at ? " · " + fmtTime(ev.starts_at) : ""), ev.venue, ev.city].filter(Boolean).join(" · ") })),
+    h("nav", { class: "tabs", "aria-label": "Program sections" }, tabs.map(([k, l]) => h("a", { href: `#/event/${id}/${k}`, "aria-current": k === tab ? "page" : "false" }, l))), body);
+  if (tab === "plan") await eventPlan(ev, body, lead);
+  if (tab === "prasadam") await eventPrasadam(ev, body, lead);
+  if (tab === "tasks") await eventTasks(ev, body);
+  if (tab === "teams") await eventTeams(ev, body, lead);
+  if (tab === "guests") await eventGuests(ev, body, lead);
+  if (tab === "chat") body.append(await chatView({ orgId: ev.org_id, eventId: ev.id, title: "Program chat", ev }));
+  if (tab === "saved") await savedList(body, { event_id: ev.id, org_id: ev.org_id });
+  if (tab === "settings" && lead) {
+    await renderEventForm(ev.org_id, ev);
+    app.append(h("div", { class: "panel", style: "margin-top:18px" }, h("h2", { text: "Archive and files" }),
+      h("p", { class: "note", text: ev.archived_at ? "This program is in the archive." : "Archive the program when it's over. It stays searchable in the group's Archive and can be reused next year." }),
+      h("div", { class: "row" },
+        h("button", { class: "btn ghost", onclick: async () => { try { await run(sb.from("events").update({ archived_at: ev.archived_at ? null : new Date().toISOString() }).eq("id", ev.id)); toast(ev.archived_at ? "Back in active programs" : "Archived"); render(); } catch (e) { oops(e); } } }, ev.archived_at ? "Move out of archive" : "Archive program"),
+        h("button", { class: "btn ghost", onclick: () => exportEvent(ev).catch(oops) }, "Download festival file"),
+        h("button", { class: "btn ghost", onclick: () => reuseEvent(ev).catch(oops) }, "Reuse as template"))));
+    app.append(h("div", { class: "panel", style: "margin-top:18px" }, h("h2", { text: "Delete program" }), h("p", { class: "note", text: "Removes the program with its checklist, teams, menu, RSVPs and chat. This cannot be undone." }),
+      h("button", { class: "btn ghost danger", onclick: async () => { if (!confirm(`Delete "${ev.title}" and everything in it? This cannot be undone.`)) return; try { await run(sb.from("events").delete().eq("id", ev.id)); toast("Deleted"); go("#/org/" + ev.org_id); } catch (e) { oops(e); } } }, "Delete program")));
+  }
+}
+const guestLink = (ev) => `${C.siteUrl || location.origin}/#/e/${ev.slug}`;
+
+async function eventPlan(ev, body, lead) {
+  const c = calc(ev);
+  const [tasks, rsvps] = await Promise.all([run(sb.from("tasks").select("id,done").eq("event_id", ev.id)), run(sb.from("rsvps").select("adults,kids").eq("event_id", ev.id))]);
+  const done = tasks.filter((t) => t.done).length;
+  const rs = rsvps.reduce((a, r) => a + num(r.adults) + num(r.kids), 0);
+  body.append(
+    h("div", { class: "stats" }, stat(fmtN(c.N), `expected (${c.adults} adults, ${c.kids} children)`), stat(rs, "people have RSVPed"), stat(`${done}/${tasks.length}`, "checklist done"), stat(fmtN(c.plates), `plates (incl. ${Math.round(c.buffer * 100)}% extra)`)),
+    ev.fasting ? h("div", { class: "caution" }, h("strong", { text: "Fasting note: " }), ev.fasting) : null,
+    h("div", { class: "cols" },
+      h("div", { class: "panel" }, h("h2", { text: "Logistics" }),
+        h("table", {}, h("tbody", {},
+          tr("Drinking water", `${fmtN(c.waterGal, 1)} gallons (about ${c.waterCases} cases of 24 bottles)`),
+          tr("Restrooms", c.toilets ? `${c.toilets} total, including ${c.accessible} accessible` : "Host facilities are enough"),
+          tr("Parking", `${c.cars} spaces${c.cars > 60 ? ` (about ${fmtN(c.acres, 1)} acres)` : ""}`),
+          tr("Plates, cups, spoons", `${fmtN(c.plateSets)} sets`),
+          tr("Trash bags", `${c.trashBags}`))),
+        h("p", { class: "note", text: "Rules of thumb: 1 pint of water per person per hour, 1 restroom per 50 guests, 1 car per 2.75 people (1.75 rural), 150 cars per acre. Adjust to your venue." })),
+      h("div", { class: "panel" }, h("h2", { text: "Volunteers" }),
+        h("table", {}, h("tbody", {}, Object.entries(c.vol).filter(([, v]) => v).map(([k, v]) => tr(k, `${v}`)), tr("Total", `${c.volTotal}`))),
+        h("a", { class: "btn ghost small", href: `#/event/${ev.id}/teams` }, "Set up teams"))),
+    h("div", { class: "panel" }, h("h2", { text: "Weather" }), await weatherBox(ev.lat, ev.lng, ev.starts_at)),
+    ev.visibility !== "private" && ev.visibility !== "members" ? h("div", { class: "panel" }, h("h2", { text: "Guest page" }), h("p", { class: "note", text: "Share this link for RSVPs, questions and giving." }),
+      h("p", { style: "word-break:break-all;font-weight:600", text: guestLink(ev) }),
+      h("div", { class: "row" }, h("button", { class: "btn ghost small", onclick: () => copy(guestLink(ev)) }, "Copy link"), h("a", { class: "btn ghost small", href: "#/e/" + ev.slug }, "Open guest page"),
+        h("a", { class: "btn ghost small", href: wa(`Hare Krishna! You're invited: ${ev.title}, ${fmtDate(ev.starts_at)} ${fmtTime(ev.starts_at)}. Details and RSVP: ${guestLink(ev)}`), target: "_blank", rel: "noopener" }, "Share on WhatsApp")))
+      : h("p", { class: "note", text: "This program is " + ev.visibility + ". Make it public or unlisted in Settings to get a guest page." }));
+}
+const tr = (a, b) => h("tr", {}, h("th", { scope: "row", text: a, style: "text-transform:none;font-size:15px;color:inherit;letter-spacing:0" }), h("td", { text: b }));
+
+// ---------- prasadam for an event ----------
+const UNITS = { g: ["g", 1, "mass"], kg: ["g", 1000, "mass"], oz: ["g", 28.35, "mass"], lb: ["g", 453.6, "mass"], ml: ["ml", 1, "vol"], l: ["ml", 1000, "vol"], liter: ["ml", 1000, "vol"], tsp: ["ml", 4.93, "vol"], tbsp: ["ml", 14.79, "vol"], cup: ["ml", 236.6, "vol"], cups: ["ml", 236.6, "vol"], qt: ["ml", 946, "vol"], gal: ["ml", 3785, "vol"] };
+function showQty(q, unit) {
+  const u = UNITS[(unit || "").toLowerCase()];
+  if (!u) return `${fmtN(q, q < 10 ? 1 : 0)} ${unit || ""}`.trim();
+  const base = q * u[1];
+  if (u[2] === "mass") return base >= 1000 ? `${fmtN(base / 1000, 2)} kg (${fmtN(base / 453.6, 1)} lb)` : `${fmtN(base)} g`;
+  return base >= 1000 ? `${fmtN(base / 1000, 2)} L (${fmtN(base / 3785, 2)} gal)` : base >= 60 ? `${fmtN(base / 236.6, 1)} cups` : `${fmtN(base / 14.79, 1)} tbsp`;
+}
+function shoppingList(items) {
+  const map = new Map();
+  for (const it of items) {
+    const r = it.recipes; if (!r) continue;
+    const f = num(it.plates) / Math.max(1, num(r.serves));
+    for (const g of r.ingredients || []) {
+      const u = UNITS[(g.unit || "").toLowerCase()];
+      const key = (g.name || "").trim().toLowerCase() + "|" + (u ? u[2] : (g.unit || "").toLowerCase());
+      const cur = map.get(key) || { name: (g.name || "").trim(), unit: u ? u[0] : g.unit || "", qty: 0, from: new Set() };
+      cur.qty += num(g.q) * f * (u ? u[1] : 1); cur.from.add(r.title); map.set(key, cur);
+    }
+  }
+  return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+async function eventPrasadam(ev, body, lead) {
+  const c = calc(ev);
+  const items = await run(sb.from("menu_items").select("id, plates, recipe_id, recipes(id,title,category,serves,ingredients,vegan)").eq("event_id", ev.id).order("created_at"));
+  body.append(h("div", { class: "info" }, `${fmtN(c.plates)} plates planned. Rough guide per plate: 65 g raw rice, 4 oz sabji, 8 to 10 oz dal. For this program that is about ${fmtN(c.riceKg, 1)} kg (${fmtN(c.riceKg * 2.2046)} lb) raw rice, ${fmtN(c.sabjiKg, 1)} kg sabji and ${fmtN(c.dalL, 1)} L dal.`));
+  const menu = h("div", { class: "panel" }, h("div", { class: "spread" }, h("h2", { text: "Menu" }), h("button", { class: "btn ghost small noprint", onclick: () => print() }, "Print menu and list")));
+  if (!items.length) menu.append(h("p", { class: "note", text: "No dishes yet. Add recipes from the library below." }));
+  else menu.append(h("table", {}, h("thead", {}, h("tr", {}, h("th", { text: "Dish" }), h("th", { class: "n", text: "Plates" }), lead ? h("th", { class: "noprint" }) : null)),
+    h("tbody", {}, items.map((it) => {
+      const p = h("input", { type: "number", min: 1, value: it.plates, style: "width:100px;min-height:38px", "aria-label": "Plates for " + (it.recipes?.title || "dish"), disabled: !lead || null });
+      p.onchange = async () => { try { await run(sb.from("menu_items").update({ plates: Math.max(1, Math.round(num(p.value))) }).eq("id", it.id)); render(); } catch (e) { oops(e); } };
+      return h("tr", {}, h("td", {}, h("a", { href: "#/recipe/" + it.recipe_id, text: it.recipes?.title || "Recipe removed" }), h("span", { class: "note", text: " · " + (it.recipes?.category || "") }), it.recipes?.vegan ? h("span", { class: "badge ok", style: "margin-left:6px", text: "Vegan" }) : null),
+        h("td", { class: "n" }, p), lead ? h("td", { class: "n noprint" }, h("button", { class: "btn ghost small", onclick: async () => { try { await run(sb.from("menu_items").delete().eq("id", it.id)); render(); } catch (e) { oops(e); } } }, "Remove")) : null);
+    }))));
+  body.append(menu);
+  if (lead) {
+    const all = await run(sb.from("recipes").select("id,title,category,serves").order("title"));
+    const pick = sel([["", "Choose a recipe…"], ...all.map((r) => [r.id, `${r.title} (${r.category})`])], "");
+    const plates = inp({ type: "number", min: 1, value: c.plates, style: "width:120px" });
+    body.append(h("form", { class: "panel f noprint", onsubmit: async (e) => { e.preventDefault(); if (!pick.value) return; try { await run(sb.from("menu_items").insert({ event_id: ev.id, recipe_id: pick.value, plates: Math.round(num(plates.value)) })); render(); } catch (er) { oops(er); } } },
+      h("h3", { text: "Add a dish" }), h("div", { class: "two" }, field("Recipe", pick), field("Plates", plates)), h("div", { class: "row" }, h("button", { class: "btn primary", type: "submit" }, "Add to menu"), h("a", { class: "btn ghost", href: "#/recipes" }, "Browse recipes"), h("a", { class: "btn ghost", href: "#/recipe-new" }, "Share a new recipe"))));
+  }
+  const list = shoppingList(items);
+  body.append(h("div", { class: "panel" }, h("div", { class: "spread" }, h("h2", { text: "Shopping list" }), list.length ? h("button", { class: "btn ghost small noprint", onclick: () => copy(list.map((l) => `${l.name}: ${showQty(l.qty, l.unit)}`).join("\n")) }, "Copy list") : null),
+    list.length ? h("ul", { class: "ing" }, list.map((l) => h("li", {}, h("span", { class: "q", text: showQty(l.qty, l.unit) }), h("span", {}, l.name, h("span", { class: "note", text: " · " + [...l.from].join(", ") }))))) : h("p", { class: "note", text: "Add dishes to build the list." }),
+    h("p", { class: "note", text: "Quantities are scaled from each recipe's serving size. Round up for safety and check with your head cook." })));
+}
+
+// ---------- checklist ----------
+async function eventTasks(ev, body) {
+  const [tasks, teams] = await Promise.all([run(sb.from("tasks").select("*").eq("event_id", ev.id).order("sort").order("created_at")), run(sb.from("teams").select("id,name").eq("event_id", ev.id))]);
+  const T = Object.fromEntries(teams.map((t) => [t.id, t.name]));
+  const areas = [...new Set(tasks.map((t) => t.area))];
+  for (const a of areas) {
+    body.append(h("div", { class: "panel" }, h("h2", { text: a }), h("ul", { class: "list" }, tasks.filter((t) => t.area === a).map((t) => {
+      const cb = h("input", { type: "checkbox", checked: t.done || null, "aria-label": t.title, style: "width:22px;height:22px;accent-color:#e8822a" });
+      const li = h("li", { class: "task" + (t.done ? " done" : "") }, cb, h("div", { class: "grow" }, h("span", { text: t.title }), h("span", { class: "note", style: "display:block", text: [t.due ? "Due " + fmtDate(t.due + "T12:00", { month: "short", day: "numeric" }) : null, T[t.team_id]].filter(Boolean).join(" · ") })),
+        teamPicker(t, teams), h("button", { class: "btn ghost small", "aria-label": "Delete " + t.title, onclick: async () => { try { await run(sb.from("tasks").delete().eq("id", t.id)); render(); } catch (e) { oops(e); } } }, "×"));
+      cb.onchange = async () => { try { await run(sb.from("tasks").update({ done: cb.checked }).eq("id", t.id)); li.classList.toggle("done", cb.checked); } catch (e) { oops(e); } };
+      return li;
+    }))));
+  }
+  const title = inp({ required: true, placeholder: "Pick up 40 lb basmati rice" }), area = inp({ value: "General", list: "areas" }), due = h("input", { type: "date" });
+  body.append(h("datalist", { id: "areas" }, ["Logistics", "Prasadam", "Deities", "People", "Outreach", "Clean-up", "General"].map((x) => h("option", { value: x }))),
+    h("form", { class: "panel f", onsubmit: async (e) => { e.preventDefault(); try { await run(sb.from("tasks").insert({ event_id: ev.id, title: title.value.trim(), area: area.value.trim() || "General", due: due.value || null, sort: tasks.length })); render(); } catch (er) { oops(er); } } },
+      h("h3", { text: "Add a task" }), h("div", { class: "two" }, field("Task", title), field("Area", area), field("Due", due)), h("button", { class: "btn primary", type: "submit" }, "Add task")));
+}
+function teamPicker(t, teams) {
+  if (!teams.length) return null;
+  const s = sel([["", "No team"], ...teams.map((x) => [x.id, x.name])], t.team_id || "", { "aria-label": "Team for " + t.title, style: "width:auto;min-height:38px" });
+  s.onchange = async () => { try { await run(sb.from("tasks").update({ team_id: s.value || null }).eq("id", t.id)); toast("Assigned"); } catch (e) { oops(e); } };
+  return s;
+}
+
+// ---------- teams ----------
+async function eventTeams(ev, body, lead) {
+  const teams = await run(sb.from("teams").select("*").eq("event_id", ev.id).order("created_at"));
+  const mem = await run(sb.from("org_members").select("user_id").eq("org_id", ev.org_id));
+  const profs = mem.length ? await run(sb.from("profiles").select("id,name,status,busy_minutes,last_seen").in("id", mem.map((m) => m.user_id))) : [];
+  const P = Object.fromEntries(profs.map((p) => [p.id, p]));
+  body.append(h("div", { class: "grid" }, teams.map((t) => {
+    const leader = t.leader_id ? P[t.leader_id] : null; const [cls, label] = presence(leader);
+    const card = h("div", { class: "card" }, h("h3", { text: t.name }),
+      h("p", {}, h("strong", { text: "Leader: " }), leader ? h("span", {}, h("span", { class: "dot " + cls }), " ", leader.name, h("span", { class: "note", text: " · " + label })) : (t.leader_name || "Not chosen")),
+      t.assistants ? h("p", {}, h("strong", { text: "Assistants: " }), t.assistants) : null, t.contact ? h("p", { class: "note", text: t.contact }) : null, t.notes ? h("p", { class: "note", text: t.notes }) : null);
+    if (lead) card.append(h("button", { class: "btn ghost small", onclick: () => { card.replaceWith(teamForm(ev, t, profs)); } }, "Edit"));
+    return card;
+  })), lead ? teamForm(ev, null, profs) : null,
+  h("div", { class: "panel" }, h("h2", { text: "Who's around" }), h("ul", { class: "list" }, profs.map((p) => { const [cls, label] = presence(p); return h("li", {}, h("span", { class: "dot " + cls }), h("span", { class: "grow", text: p.name || "Member" }), h("span", { class: "note", text: label })); }))));
+}
+function teamForm(ev, t, profs) {
+  const name = inp({ required: true, value: t?.name || "", placeholder: "Kitchen, Parking, Kirtan…" });
+  const leader = sel([["", "Choose from members…"], ...profs.map((p) => [p.id, p.name || "Member"])], t?.leader_id || "");
+  const lname = inp({ value: t?.leader_name || "", placeholder: "Or type a name" });
+  const asst = inp({ value: t?.assistants || "", placeholder: "Names, separated by commas" });
+  const contact = inp({ value: t?.contact || "", placeholder: "Phone or WhatsApp group link" });
+  const notes = h("textarea", { value: t?.notes || "" });
+  return h("form", { class: "panel f", onsubmit: async (e) => {
+    e.preventDefault();
+    const row = { event_id: ev.id, name: name.value.trim(), leader_id: leader.value || null, leader_name: lname.value.trim() || null, assistants: asst.value.trim() || null, contact: contact.value.trim() || null, notes: notes.value.trim() || null };
+    try { if (t) await run(sb.from("teams").update(row).eq("id", t.id)); else await run(sb.from("teams").insert(row)); render(); } catch (er) { oops(er); }
+  } }, h("h3", { text: t ? "Edit team" : "Add a team" }), h("div", { class: "two" }, field("Team", name), field("Leader", leader), field("Leader (not on the app)", lname), field("Assistants", asst), field("Contact", contact)), field("Notes", notes),
+    h("div", { class: "row" }, h("button", { class: "btn primary", type: "submit" }, "Save team"), t ? h("button", { type: "button", class: "btn ghost danger", onclick: async () => { if (!confirm("Remove this team?")) return; try { await run(sb.from("teams").delete().eq("id", t.id)); render(); } catch (e) { oops(e); } } }, "Remove team") : null));
+}
+
+// ---------- guests ----------
+async function eventGuests(ev, body, lead) {
+  const [rsvps, qs] = await Promise.all([run(sb.from("rsvps").select("*").eq("event_id", ev.id).order("created_at", { ascending: false })), run(sb.from("guest_questions").select("*").eq("event_id", ev.id).order("created_at", { ascending: false }))]);
+  const ad = rsvps.reduce((a, r) => a + num(r.adults), 0), kd = rsvps.reduce((a, r) => a + num(r.kids), 0);
+  let faq = Array.isArray(ev.faq) ? [...ev.faq] : [];
+  const saveFaq = async () => { try { await run(sb.from("events").update({ faq }).eq("id", ev.id)); toast("FAQ saved"); render(); } catch (e) { oops(e); } };
+  body.append(
+    h("div", { class: "stats" }, stat(rsvps.length, "RSVPs"), stat(ad, "adults"), stat(kd, "children"), stat(qs.filter((q) => !q.answer).length, "questions waiting")),
+    qs.length ? h("div", { class: "panel" }, h("h2", { text: "Guest questions" }), h("p", { class: "note", text: "The guest helper sends you anything it can't answer from the FAQ." }),
+      h("ul", { class: "list" }, qs.map((q) => {
+        const a = inp({ value: q.answer || "", placeholder: "Your answer", "aria-label": "Answer" });
+        const addFaq = h("input", { type: "checkbox", checked: true });
+        return h("li", { style: "display:grid;gap:8px" }, h("strong", { text: q.question }), h("span", { class: "note", text: [q.contact, fmtDate(q.created_at)].filter(Boolean).join(" · ") }),
+          lead ? h("form", { class: "row", onsubmit: async (e) => { e.preventDefault(); try { await run(sb.from("guest_questions").update({ answer: a.value.trim() }).eq("id", q.id)); if (addFaq.checked && a.value.trim()) { faq.push({ q: q.question, a: a.value.trim() }); await saveFaq(); } else render(); } catch (er) { oops(er); } } },
+            h("div", { style: "flex:1" }, a), h("label", { class: "check" }, addFaq, "Add to FAQ"), h("button", { class: "btn ghost small", type: "submit" }, "Save")) : (q.answer ? h("p", { text: q.answer }) : null));
+      }))) : null,
+    h("div", { class: "panel" }, h("h2", { text: "FAQ for the guest helper" }), h("p", { class: "note", text: "The helper answers guests from these answers and the program details only." }),
+      faq.length ? h("ul", { class: "list" }, faq.map((f, i) => h("li", {}, h("div", { class: "grow" }, h("strong", { text: f.q }), h("span", { style: "display:block", text: f.a })), lead ? h("button", { class: "btn ghost small", onclick: () => { faq.splice(i, 1); saveFaq(); } }, "Remove") : null))) : h("p", { class: "note", text: "No FAQ answers yet." }),
+      lead ? (() => { const fq = inp({ placeholder: "Is there parking?" }), fa = inp({ placeholder: "Yes, free parking behind the temple." }); return h("form", { class: "f", onsubmit: (e) => { e.preventDefault(); if (!fq.value.trim() || !fa.value.trim()) return; faq.push({ q: fq.value.trim(), a: fa.value.trim() }); saveFaq(); } }, h("div", { class: "two" }, field("Question", fq), field("Answer", fa)), h("button", { class: "btn ghost", type: "submit" }, "Add to FAQ")); })() : null),
+    h("div", { class: "panel" }, h("div", { class: "spread" }, h("h2", { text: "RSVPs" }), rsvps.length ? h("button", { class: "btn ghost small", onclick: () => copy("Name,Contact,Adults,Children,Note\n" + rsvps.map((r) => [r.name, r.contact, r.adults, r.kids, r.note].map((x) => `"${String(x ?? "").replace(/"/g, '""')}"`).join(",")).join("\n")) }, "Copy as spreadsheet") : null),
+      rsvps.length ? h("table", {}, h("thead", {}, h("tr", {}, ["Name", "Contact", "Adults", "Children", "Note"].map((x) => h("th", { text: x })))), h("tbody", {}, rsvps.map((r) => h("tr", {}, h("td", { text: r.name }), h("td", { text: r.contact || "" }), h("td", { text: r.adults }), h("td", { text: r.kids }), h("td", { text: r.note || "" }))))) : h("p", { class: "note", text: "No RSVPs yet." })));
+}
+
+// ---------- public guest page ----------
+const words = (s) => (s || "").toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length > 2 && !["the", "and", "for", "are", "you", "what", "how", "can", "there", "this", "with", "will", "does", "have", "any", "about", "our", "your"].includes(w));
+function answerFrom(ev, question) {
+  const qw = words(question); if (!qw.length) return null;
+  const facts = [
+    ...(ev.faq || []).map((f) => ({ k: f.q + " " + f.a, a: f.a })),
+    { k: "when time date start begin day", a: ev.starts_at ? `${fmtDate(ev.starts_at)} at ${fmtTime(ev.starts_at)}, for about ${ev.hours} hours.` : null },
+    { k: "where address location venue place directions map", a: [ev.venue, ev.address, ev.city].filter(Boolean).join(", ") || null },
+    { k: "fast fasting eat food prasadam feast meal dinner lunch", a: ev.fasting ? ev.fasting + " Prasadam (sanctified vegetarian food) is served to all guests." : "Prasadam (sanctified vegetarian food) is served to all guests." },
+    { k: "cost price ticket free pay entry", a: "Check the program details above; most programs are free and donations are welcome." },
+    { k: "donate donation give support zelle venmo cash", a: "Thank you! Ways to give are listed on this page under Support this program." },
+  ].filter((f) => f.a);
+  let best = null, score = 0;
+  for (const f of facts) { const fw = new Set(words(f.k)); const s = qw.filter((w) => fw.has(w) || [...fw].some((x) => x.startsWith(w.slice(0, 5)))).length / qw.length; if (s > score) { score = s; best = f; } }
+  return score >= 0.34 ? best.a : null;
+}
+function icsFor(ev) {
+  const d = (x) => new Date(x).toISOString().replace(/[-:]/g, "").replace(/\.\d+/, "");
+  const end = new Date(new Date(ev.starts_at).getTime() + num(ev.hours || 3) * 36e5);
+  const txt = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Festival Seva//EN", "BEGIN:VEVENT", `UID:${ev.id}@festivalseva`, `DTSTAMP:${d(new Date())}`, `DTSTART:${d(ev.starts_at)}`, `DTEND:${d(end)}`, `SUMMARY:${ev.title}`, `LOCATION:${[ev.venue, ev.address, ev.city].filter(Boolean).join(", ")}`, `URL:${guestLink(ev)}`, "END:VEVENT", "END:VCALENDAR"].join("\r\n");
+  return URL.createObjectURL(new Blob([txt], { type: "text/calendar" }));
+}
+async function renderGuest(slug) {
+  const ev = await run(sb.from("events").select("*").eq("slug", slug).maybeSingle());
+  if (!ev) { app.replaceChildren(h("div", { class: "pad" }, empty("Program not found", "The link may be old or the program may be private."))); return; }
+  const [orgRow] = await run(sb.rpc("org_public", { o: ev.org_id }));
+  const give = await run(sb.from("donation_methods").select("*").eq("org_id", ev.org_id).eq("members_only", false));
+  const where = [ev.venue, ev.address, ev.city].filter(Boolean).join(", ");
+  const name = inp({ required: true, autocomplete: "name" }), contact = inp({ placeholder: "Email or phone (optional)" }), adults = inp({ type: "number", min: 0, value: 1 }), kids = inp({ type: "number", min: 0, value: 0 }), note = inp({ placeholder: "Anything we should know?" });
+  const rsvpOut = h("div");
+  const chat = h("div", { class: "msgs", style: "max-height:320px;padding:0" }, h("div", { class: "m", text: "Hare Krishna! Ask me anything about this program: time, place, parking, prasadam, fasting." }));
+  const ask = h("textarea", { placeholder: "Type your question", "aria-label": "Your question", rows: 1 });
+  const askC = inp({ placeholder: "Your email or phone, so organizers can reply (optional)" });
+  app.replaceChildren(
+    h("section", { class: "guest-hero" }, h("span", { class: "kick", style: "color:#e0b13a", text: `${orgRow?.name || ""} · ${ev.kind}` }), h("h1", { text: ev.title }),
+      h("p", { style: "font-size:19px", text: ev.starts_at ? `${fmtDate(ev.starts_at)} · ${fmtTime(ev.starts_at)}` : "Date to be announced" }), where ? h("p", { text: where }) : null,
+      h("div", { class: "row" }, h("a", { class: "btn primary", href: "#rsvp", onclick: (e) => { e.preventDefault(); document.getElementById("rsvp").scrollIntoView({ behavior: "smooth" }); } }, "RSVP"),
+        where ? h("a", { class: "btn ghost on-blue", href: "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(where), target: "_blank", rel: "noopener" }, "Directions") : null,
+        ev.starts_at ? h("a", { class: "btn ghost on-blue", href: icsFor(ev), download: "festival.ics" }, "Add to calendar") : null)),
+    h("div", { class: "cols", style: "margin-top:20px" },
+      h("div", { class: "stack" },
+        ev.description ? h("div", { class: "panel" }, h("h2", { text: "About" }), h("p", { style: "white-space:pre-line", text: ev.description })) : null,
+        ev.fasting ? h("div", { class: "caution" }, h("strong", { text: "Fasting: " }), ev.fasting) : null,
+        h("form", { id: "rsvp", class: "panel f", onsubmit: async (e) => {
+          e.preventDefault();
+          try { await run(sb.from("rsvps").insert({ event_id: ev.id, name: name.value.trim(), contact: contact.value.trim() || null, adults: Math.round(num(adults.value)), kids: Math.round(num(kids.value)), note: note.value.trim() || null }));
+            e.target.replaceChildren(h("h2", { text: "Thank you!" }), h("p", { text: "Your RSVP is in. We look forward to seeing you." })); } catch (er) { oops(er); }
+        } }, h("h2", { text: "RSVP" }), field("Your name", name), field("Contact", contact), h("div", { class: "two" }, field("Adults", adults), field("Children", kids)), field("Note", note), h("button", { class: "btn primary", type: "submit" }, "Send RSVP"), rsvpOut)),
+      h("div", { class: "stack" },
+        h("div", { class: "panel" }, h("h2", { text: "Questions?" }), chat,
+          h("form", { class: "f", onsubmit: async (e) => {
+            e.preventDefault(); const q = ask.value.trim(); if (!q) return; ask.value = "";
+            chat.append(h("div", { class: "m me", text: q }));
+            const a = answerFrom(ev, q);
+            if (a) chat.append(h("div", { class: "m", text: a }));
+            else {
+              try { await run(sb.from("guest_questions").insert({ event_id: ev.id, question: q, contact: askC.value.trim() || null })); chat.append(h("div", { class: "m", text: "I'm not sure, so I've passed your question to the organizers." + (askC.value.trim() ? " They'll reply to you." : " Add your email or phone below if you'd like a reply.") })); }
+              catch { chat.append(h("div", { class: "m", text: "I'm not sure. Please ask the organizers directly." })); }
+            }
+            chat.scrollTop = chat.scrollHeight;
+          } }, h("div", { class: "row" }, h("div", { style: "flex:1" }, ask), h("button", { class: "btn blue", type: "submit" }, "Ask")), askC)),
+        give.length ? h("div", { class: "panel" }, h("h2", { text: "Support this program" }), h("p", { class: "note", text: "Your gift helps with prasadam, flowers and the hall. Thank you." }), h("div", { class: "stack" }, give.map(giveCard))) : null)));
+}
+
+// ---------- chat ----------
+async function chatView({ orgId, eventId, title, ev }) {
+  const wrap = h("div", { class: "stack" });
+  let msgs = await run((eventId ? sb.from("messages").select("*").eq("event_id", eventId) : sb.from("messages").select("*").eq("org_id", orgId).is("event_id", null)).order("created_at", { ascending: true }).limit(300));
+  const box = h("div", { class: "msgs", role: "log", "aria-label": title });
+  const draw = () => {
+    box.replaceChildren(...(msgs.length ? msgs.map((m) => h("div", { class: "m" + (m.user_id === S.user.id ? " me" : "") }, h("span", { class: "who", text: `${m.user_name || "Member"} · ${fmtTime(m.created_at)}` }), m.body)) : [h("div", { class: "m sys", text: "No messages yet. Say Hare Krishna!" })]));
+    box.scrollTop = box.scrollHeight;
+  };
+  draw();
+  const ta = h("textarea", { placeholder: "Message", "aria-label": "Message", rows: 1 });
+  const send = async () => {
+    const body = ta.value.trim(); if (!body) return; ta.value = "";
+    try { await run(sb.from("messages").insert({ org_id: orgId, event_id: eventId, user_id: S.user.id, user_name: S.profile?.name || S.user.email, body })); } catch (e) { oops(e); ta.value = body; }
+  };
+  ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
+  const ch = sb.channel("chat-" + (eventId || orgId)).on("postgres_changes", { event: "INSERT", schema: "public", table: "messages", filter: eventId ? `event_id=eq.${eventId}` : `org_id=eq.${orgId}` }, (p) => {
+    const m = p.new; if (!eventId && m.event_id) return; if (msgs.some((x) => x.id === m.id)) return; msgs.push(m); draw();
+  }).subscribe();
+  S.live.push(ch);
+  const sumOut = h("div", { class: "stack" });
+  const summarize = () => {
+    const since = Date.now() - 7 * 864e5;
+    const recent = msgs.filter((m) => new Date(m.created_at).getTime() >= since);
+    const people = [...new Set(recent.map((m) => m.user_name))];
+    const questions = recent.filter((m) => m.body.includes("?")).slice(-6);
+    const actions = recent.filter((m) => /\b(need|bring|buy|order|call|book|pick up|todo|to do|please|remember|don't forget)\b/i.test(m.body)).slice(-8);
+    sumOut.replaceChildren(h("div", { class: "panel" }, h("h3", { text: "Last 7 days" }), h("p", { text: `${recent.length} messages from ${people.length} ${people.length === 1 ? "person" : "people"}${people.length ? ": " + people.join(", ") : ""}.` }),
+      questions.length ? h("div", {}, h("strong", { text: "Questions asked" }), h("ul", {}, questions.map((m) => h("li", { text: `${m.user_name}: ${m.body}` })))) : null,
+      actions.length ? h("div", {}, h("strong", { text: "Possible tasks" }), h("ul", { class: "list" }, actions.map((m) => h("li", {}, h("span", { class: "grow", text: m.body }), eventId ? h("button", { class: "btn ghost small", onclick: async (e) => { try { await run(sb.from("tasks").insert({ event_id: eventId, title: m.body.slice(0, 140), area: "From chat" })); e.target.replaceWith(h("span", { class: "badge ok", text: "Added" })); } catch (er) { oops(er); } } }, "Add as task") : null)))) : h("p", { class: "note", text: "No clear tasks spotted." }),
+      h("a", { class: "btn ghost small", href: wa(`Summary for ${ev?.title || title}: ${recent.length} messages. ${actions.map((m) => "• " + m.body).join(" ")}`.slice(0, 1500)), target: "_blank", rel: "noopener" }, "Share summary on WhatsApp")));
+  };
+  wrap.append(h("div", { class: "spread" }, h("h2", { text: title }), h("div", { class: "row" }, h("button", { class: "btn ghost small", onclick: summarize }, "Summarize and suggest tasks"))), sumOut,
+    h("div", { class: "chat" }, box, h("form", { class: "ask", onsubmit: (e) => { e.preventDefault(); send(); } }, ta, h("button", { class: "btn blue", type: "submit" }, "Send"))),
+    h("p", { class: "note", text: "Messages are kept as a log for your team. Press Enter to send, Shift+Enter for a new line. A WhatsApp bridge is planned; for now use Share on WhatsApp." }));
+  return wrap;
+}
+
+// ---------- smart save ----------
+const SAVE_RULES = [
+  ["Recipe", /recipe|halava|sabji|dal\b|kitchri|khichdi|puri|pakora|chutney|sweet|laddu|cook|prasadam|kurma/i, "Prasadam team"],
+  ["Supplier", /supplier|wholesale|order|price|quote|rental|tent|catering|grocery|bulk/i, "Logistics team"],
+  ["Garlands and flowers", /garland|flower|marigold|rose|tulasi|florist/i, "Deity team"],
+  ["Venue and permits", /permit|venue|park|hall|insurance|city of|license|reservation/i, "Logistics team"],
+  ["Design and flyers", /flyer|poster|canva|design|banner|adobe|figma|logo/i, "Outreach team"],
+  ["Outreach and books", /book|distribution|instagram|facebook|youtube|social|marketing|press/i, "Outreach team"],
+  ["Kirtan and program", /kirtan|bhajan|class|lecture|arati|drama|schedule|program/i, "Program team"],
+  ["Donations", /donat|zelle|venmo|cash ?app|fundrais|sponsor|grant/i, "Admins"],
+];
+const classify = (text) => { for (const [cat, re, who] of SAVE_RULES) if (re.test(text)) return [cat, who]; return ["General", "Everyone in the group"]; };
+async function renderSave(q) {
+  const qs = new URLSearchParams(location.search);
+  const url = inp({ type: "url", value: q.get("url") || qs.get("url") || "", placeholder: "https://" });
+  const title = inp({ value: q.get("title") || qs.get("title") || "" });
+  const note = h("textarea", { placeholder: "Paste an answer from ChatGPT, Claude, Gemini or any app, or write a note.", value: q.get("text") || qs.get("text") || "" });
+  if (location.search) history.replaceState(null, "", location.pathname + location.hash);
+  const orgSel = sel(S.orgs.map((o) => [o.id, o.name]), S.orgs[0]?.id);
+  const evSel = h("select", { "aria-label": "Program" });
+  const cat = sel(["General", ...SAVE_RULES.map((r) => r[0])], "General");
+  const share = inp({});
+  const hint = h("p", { class: "info" });
+  const loadEvents = async () => {
+    const evs = orgSel.value ? await run(sb.from("events").select("id,title,starts_at").eq("org_id", orgSel.value).order("starts_at", { ascending: false }).limit(30)) : [];
+    evSel.replaceChildren(h("option", { value: "", text: "Not for a specific program" }), ...evs.map((e) => h("option", { value: e.id, text: `${e.title} (${fmtDate(e.starts_at, { month: "short", day: "numeric" })})` })));
+  };
+  const suggest = () => { const [c, who] = classify([url.value, title.value, note.value].join(" ")); cat.value = c; share.value = who; hint.textContent = `Suggested: file under "${c}" and share with ${who}. Change it if you like.`; };
+  [url, title, note].forEach((el) => el.addEventListener("input", suggest));
+  orgSel.onchange = loadEvents;
+  if (!S.orgs.length) { app.replaceChildren(empty("Join a group first", "Saved items are filed in a group so the right people can find them.", h("a", { class: "btn primary", href: "#/" }, "Go home"))); return; }
+  await loadEvents(); suggest();
+  const bm = `javascript:(()=>{const s=String(getSelection()).slice(0,1500);open('${C.siteUrl || location.origin}/#/save?url='+encodeURIComponent(location.href)+'&title='+encodeURIComponent(document.title)+'&text='+encodeURIComponent(s))})()`;
+  app.replaceChildren(h("div", { class: "head" }, h("h1", { text: "Smart save" }), h("p", { class: "sub", text: "Save links, pictures and AI answers to your group. We suggest where it belongs and who should see it." })),
+    h("div", { class: "cols" },
+      h("form", { class: "panel f", onsubmit: async (e) => {
+        e.preventDefault();
+        if (!url.value.trim() && !note.value.trim()) { toast("Add a link or a note"); return; }
+        try { await run(sb.from("saves").insert({ org_id: orgSel.value, event_id: evSel.value || null, user_id: S.user.id, url: url.value.trim() || null, title: title.value.trim() || null, note: note.value.trim() || null, category: cat.value, share_with: share.value.trim() || null }));
+          toast("Saved"); go(evSel.value ? `#/event/${evSel.value}/saved` : `#/org/${orgSel.value}/saved`); } catch (er) { oops(er); }
+      } }, field("Link", url), field("Title", title), field("Note or pasted text", note), hint, h("div", { class: "two" }, field("Group", orgSel), field("Program", evSel), field("File under", cat), field("Share with", share)), h("button", { class: "btn primary", type: "submit" }, "Save")),
+      h("div", { class: "stack" },
+        h("div", { class: "panel" }, h("h3", { text: "Save from any web page or AI chat" }), h("p", { class: "note", text: "Drag this button to your bookmarks bar. On any page, select text (like an AI answer) and click it." }),
+          h("a", { class: "btn blue", href: bm, onclick: (e) => { e.preventDefault(); toast("Drag it to your bookmarks bar"); } }, "Save to Festival Seva")),
+        h("div", { class: "panel" }, h("h3", { text: "On your phone" }), h("p", { class: "note", text: "Add Festival Seva to your home screen (browser menu, then Add to Home Screen). On Android it then appears in the Share menu of other apps." })),
+        h("p", { class: "note", text: "Personal and donor details are never sent to outside AI services." }))));
+}
+async function savedList(body, { org_id, event_id }) {
+  let qy = sb.from("saves").select("*").eq("org_id", org_id).order("created_at", { ascending: false }).limit(200);
+  if (event_id) qy = qy.eq("event_id", event_id);
+  const list = await run(qy);
+  const cats = ["All", ...new Set(list.map((s) => s.category))];
+  let cur = "All";
+  const grid = h("div", { class: "grid" });
+  const chips = h("div", { class: "chips" });
+  const draw = () => {
+    chips.replaceChildren(...cats.map((c) => h("button", { class: "chip", "aria-pressed": c === cur ? "true" : "false", onclick: () => { cur = c; draw(); } }, c)));
+    const l = list.filter((s) => cur === "All" || s.category === cur);
+    grid.replaceChildren(...(l.length ? l.map((s) => h("div", { class: "card" }, h("span", { class: "kick", text: s.category }), h("h3", { text: s.title || s.url || "Note" }),
+      s.note ? h("p", { style: "white-space:pre-line;max-height:9em;overflow:auto", text: s.note }) : null, s.share_with ? h("span", { class: "note", text: "For: " + s.share_with }) : null,
+      h("div", { class: "row" }, s.url ? h("a", { class: "btn ghost small", href: s.url, target: "_blank", rel: "noopener" }, "Open link") : null,
+        h("button", { class: "btn ghost small danger", onclick: async () => { try { await run(sb.from("saves").delete().eq("id", s.id)); render(); } catch (e) { oops(e); } } }, "Remove")))) : [h("p", { class: "note", text: "Nothing saved here yet." })]));
+  };
+  draw();
+  body.append(h("div", { class: "spread" }, h("h2", { text: "Saved" }), h("a", { class: "btn primary", href: "#/save" }, "+ Save something")), chips, grid);
+}
+
+// ---------- recipes ----------
+const CATS = ["Rice", "Dal and soup", "Sabji", "Savories", "Breads", "Sweets", "Drinks", "Chutneys and raita", "Salads"];
+const FESTS = ["Janmashtami", "Radhastami", "Gaura Purnima", "Govardhan Puja", "Ratha Yatra", "Nrsimha Caturdasi", "Ekadasi", "Sunday Feast"];
+const BLOCK = ["onion", "onions", "garlic", "egg", "eggs", "meat", "chicken", "beef", "pork", "fish", "shrimp", "prawn", "gelatin", "gelatine", "lard", "mushroom", "mushrooms", "alcohol", "wine", "beer", "rum", "coffee", "shallot", "shallots", "leek", "leeks", "chives", "scallion", "scallions"];
+const LEVELS = { community: ["Community", ""], confirmed: ["Confirmed", "ok"], elder: ["Elder-tested", "ok"], festival: ["Festival-proven", "ok"], shelf: ["From the shelf", "ok"] };
+const ART = (cat) => {
+  const fill = { Rice: "#f6ecd0", "Dal and soup": "#e7a83c", Sabji: "#7aa24a", Sweets: "#e8b45a", Drinks: "#f3e08a", Savories: "#d9963a", Breads: "#e3b874", "Chutneys and raita": "#c0392b", Salads: "#8fbf5a" }[cat] || "#e8c27a";
+  const glass = cat === "Drinks";
+  const svg = glass
+    ? `<rect width="400" height="300" fill="#fff4e5"/><g fill="none" stroke="#e0b13a" opacity=".6"><circle cx="200" cy="150" r="130"/></g><path d="M150 70h100l-12 170h-76z" fill="${fill}" stroke="#8a5a14" stroke-width="3" opacity=".9"/><path d="M150 70h100" stroke="#8a5a14" stroke-width="3"/><circle cx="238" cy="72" r="16" fill="#f4d03f" stroke="#8a5a14" stroke-width="2"/><path d="M190 60l10-30" stroke="#3f6a3a" stroke-width="5" stroke-linecap="round"/>`
+    : `<rect width="400" height="300" fill="#fff4e5"/><g fill="none" stroke="#e0b13a" opacity=".6"><circle cx="200" cy="150" r="130"/></g><g stroke="#b35400" stroke-width="2.2" fill="none" stroke-linecap="round" opacity=".7"><path d="M170 82c0-12 10-12 10-24s-8-14-8-22"/><path d="M202 76c0-12 10-12 10-24s-8-14-8-22"/><path d="M234 82c0-12 10-12 10-24s-8-14-8-22"/></g><path d="M96 150h208c-4 54-46 92-104 92S100 204 96 150z" fill="#d9a441" stroke="#8a5a14" stroke-width="2.5"/><ellipse cx="200" cy="150" rx="104" ry="20" fill="${fill}" stroke="#8a5a14" stroke-width="2.5"/>`;
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 400 300"); s.setAttribute("role", "img"); s.setAttribute("aria-label", cat + " illustration"); s.innerHTML = svg; return s;
+};
+const pic = (r) => r.photos?.length ? h("img", { src: publicUrl(r.photos[0]), alt: r.title, loading: "lazy" }) : ART(r.category);
+const starsTxt = (v) => v ? "★★★★★".slice(0, Math.round(v)) + "☆☆☆☆☆".slice(0, 5 - Math.round(v)) : "";
+
+async function recipeStats() {
+  const v = await run(sb.from("recipe_votes").select("recipe_id,stars,liked,cooked"));
+  const m = {};
+  for (const x of v) { const s = (m[x.recipe_id] ||= { n: 0, sum: 0, likes: 0, cooked: 0 }); if (x.stars) { s.n++; s.sum += x.stars; } if (x.liked) s.likes++; if (x.cooked) s.cooked++; }
+  return m;
+}
+async function renderRecipes(q) {
+  const [list, st] = await Promise.all([run(sb.from("recipes").select("id,title,category,serves,vegan,festivals,photos,level,story").order("created_at", { ascending: false })), recipeStats()]);
+  let cat = q.get("cat") || "All", vegan = false, fest = "";
+  const search = inp({ type: "search", placeholder: "Search halava, dal, Janmashtami…", "aria-label": "Search recipes" });
+  const grid = h("div", { class: "rgrid" }), chips = h("div", { class: "chips" });
+  const fs = sel([["", "Any festival"], ...FESTS], "", { "aria-label": "Festival", style: "width:auto" });
+  const vg = h("input", { type: "checkbox" });
+  const draw = () => {
+    chips.replaceChildren(...["All", ...CATS].map((c) => h("button", { class: "chip", "aria-pressed": c === cat ? "true" : "false", onclick: () => { cat = c; draw(); } }, c)));
+    const t = search.value.toLowerCase();
+    const l = list.filter((r) => (cat === "All" || r.category === cat) && (!vg.checked || r.vegan) && (!fs.value || (r.festivals || []).includes(fs.value)) && (!t || (r.title + " " + r.category + " " + (r.festivals || []).join(" ") + " " + (r.story || "")).toLowerCase().includes(t)))
+      .sort((a, b) => ((st[b.id]?.sum || 0) / (st[b.id]?.n || 1) + (st[b.id]?.likes || 0) * .1) - ((st[a.id]?.sum || 0) / (st[a.id]?.n || 1) + (st[a.id]?.likes || 0) * .1));
+    grid.replaceChildren(...(l.length ? l.map((r) => { const s = st[r.id]; return h("a", { class: "rcard", href: "#/recipe/" + r.id }, pic(r), h("div", { class: "b" }, h("span", { class: "kick", text: `${r.category} · serves ${r.serves}` }), h("h3", { text: r.title }),
+      h("div", { class: "row" }, h("span", { class: "badge " + LEVELS[r.level][1], text: LEVELS[r.level][0] }), r.vegan ? h("span", { class: "badge ok", text: "Vegan" }) : null),
+      h("span", { class: "note" }, s?.n ? h("span", { class: "stars", text: starsTxt(s.sum / s.n) }) : "Not rated yet", s?.likes ? ` · ${s.likes} ♥` : ""))); }) : [empty("No recipes match", list.length ? "Try another search or category." : "Be the first to share a tested recipe.", h("a", { class: "btn primary", href: "#/recipe-new" }, "Share a recipe"))]));
+  };
+  search.oninput = draw; vg.onchange = draw; fs.onchange = draw; draw();
+  app.replaceChildren(h("div", { class: "head" }, h("h1", { text: "Prasadam recipes" }), h("p", { class: "sub", text: "Recipes and kitchen wisdom shared by devotees, tested at real festivals and offered with love." }),
+    h("div", { class: "row" }, h("div", { style: "flex:1 1 260px" }, search), S.user ? h("a", { class: "btn primary", href: "#/recipe-new" }, "+ Share a recipe") : h("a", { class: "btn ghost", href: "#/" }, "Sign in to share"))),
+    h("div", { class: "row", style: "margin-bottom:14px" }, chips, fs, h("label", { class: "check" }, vg, "Vegan only")), grid);
+}
+async function renderRecipe(id) {
+  const r = await run(sb.from("recipes").select("*").eq("id", id).single());
+  const votes = await run(sb.from("recipe_votes").select("*").eq("recipe_id", id));
+  const mine = S.user ? votes.find((v) => v.user_id === S.user.id) || {} : {};
+  const rated = votes.filter((v) => v.stars);
+  const avg = rated.length ? rated.reduce((a, v) => a + v.stars, 0) / rated.length : 0;
+  let serves = r.serves;
+  const scaleIn = inp({ type: "number", min: 1, value: serves, style: "width:110px", "aria-label": "Servings" });
+  const ingList = h("ul", { class: "ing" });
+  const drawIng = () => { const f = num(scaleIn.value) / Math.max(1, r.serves); ingList.replaceChildren(...(r.ingredients || []).map((g) => h("li", {}, h("span", { class: "q", text: showQty(num(g.q) * f, g.unit) }), h("span", { text: g.name })))); };
+  scaleIn.oninput = drawIng; drawIng();
+  const vote = async (patch) => { if (!S.user) { toast("Sign in to rate"); return; } try { await run(sb.from("recipe_votes").upsert({ recipe_id: id, user_id: S.user.id, ...mine, ...patch })); render(); } catch (e) { oops(e); } };
+  const rate = h("div", { class: "rate", role: "group", "aria-label": "Your rating" }, [1, 2, 3, 4, 5].map((n) => h("button", { class: (mine.stars || 0) >= n ? "f" : null, "aria-label": `${n} star${n > 1 ? "s" : ""}`, onclick: () => vote({ stars: n }) }, "★")));
+  let addMenu = null;
+  const leadOrgs = S.orgs.filter((o) => isLeader(o.id));
+  if (leadOrgs.length) {
+    const evs = await run(sb.from("events").select("id,title,starts_at,expected,kind,kids_pct,hours,setting,settings").in("org_id", leadOrgs.map((o) => o.id)).order("starts_at", { ascending: false }).limit(30));
+    if (evs.length) {
+      const es = sel(evs.map((e) => [e.id, `${e.title} (${fmtDate(e.starts_at, { month: "short", day: "numeric" })})`]), evs[0].id, { "aria-label": "Program", style: "width:auto" });
+      addMenu = h("form", { class: "row", onsubmit: async (e) => { e.preventDefault(); const ev = evs.find((x) => x.id === es.value); try { await run(sb.from("menu_items").insert({ event_id: ev.id, recipe_id: id, plates: calc(ev).plates })); toast("Added to the menu"); } catch (er) { oops(er); } } }, es, h("button", { class: "btn ghost small", type: "submit" }, "Add to program menu"));
+    }
+  }
+  const canEdit = S.user && (r.author === S.user.id || S.appAdmin);
+  app.replaceChildren(h("a", { class: "note", href: "#/recipes", style: "display:inline-block;padding-top:16px" }, "← All recipes"),
+    h("div", { class: "hero" }, h("div", {}, h("div", { class: "photo" }, pic(r)), r.photos?.length > 1 ? h("div", { class: "row", style: "margin-top:8px" }, r.photos.slice(1).map((p) => h("img", { src: publicUrl(p), alt: "", style: "width:90px;height:68px;object-fit:cover;border-radius:10px" }))) : null),
+      h("div", { class: "stack" }, h("span", { class: "kick", text: `${r.category}${r.festivals?.length ? " · " + r.festivals.join(", ") : ""}` }), h("h1", { text: r.title }),
+        h("div", { class: "row" }, h("span", { class: "badge " + LEVELS[r.level][1], text: LEVELS[r.level][0] }), r.vegan ? h("span", { class: "badge ok", text: "Vegan" }) : null, avg ? h("span", { class: "stars", text: starsTxt(avg) + ` (${rated.length})` }) : h("span", { class: "note", text: "Not rated yet" })),
+        r.story ? h("p", { class: "story", text: r.story }) : null,
+        h("div", { class: "row" }, rate, h("button", { class: "pill", "aria-pressed": mine.liked ? "true" : "false", onclick: () => vote({ liked: !mine.liked }) }, `♥ ${votes.filter((v) => v.liked).length}`), h("button", { class: "pill", "aria-pressed": mine.cooked ? "true" : "false", onclick: () => vote({ cooked: !mine.cooked }) }, `I cooked this · ${votes.filter((v) => v.cooked).length}`)),
+        addMenu, h("p", { class: "note", text: [r.author_name ? "Shared by " + r.author_name : null, r.source ? "Source: " + r.source : null].filter(Boolean).join(" · ") }),
+        canEdit ? h("div", { class: "row" }, h("a", { class: "btn ghost small", href: "#/recipe-edit/" + r.id }, "Edit"), S.appAdmin ? levelPicker(r) : null) : null)),
+    h("div", { class: "cols" }, h("div", { class: "panel" }, h("h2", { text: "Ingredients" }), h("label", { class: "row", style: "font-weight:600" }, "Servings", scaleIn), ingList),
+      h("div", { class: "panel" }, h("h2", { text: "Method" }), h("ol", { class: "steps" }, (r.steps || []).map((s) => h("li", { text: s }))))),
+    h("div", { class: "cols3", style: "margin-top:18px" }, r.tips ? h("div", { class: "panel" }, h("h3", { text: "Kitchen tips" }), h("p", { style: "white-space:pre-line", text: r.tips })) : null,
+      r.vegan_note ? h("div", { class: "panel" }, h("h3", { text: "Vegan option" }), h("p", { style: "white-space:pre-line", text: r.vegan_note })) : null));
+}
+function levelPicker(r) {
+  const s = sel(Object.entries(LEVELS).map(([k, v]) => [k, v[0]]), r.level, { "aria-label": "Trust level", style: "width:auto;min-height:38px" });
+  s.onchange = async () => { try { await run(sb.from("recipes").update({ level: s.value, confirmed_by: S.user.id }).eq("id", r.id)); toast("Trust level updated"); } catch (e) { oops(e); } };
+  return s;
+}
+async function renderRecipeForm(id) {
+  if (!S.user) return renderSignIn();
+  const r = id ? await run(sb.from("recipes").select("*").eq("id", id).single()) : { category: "Sabji", serves: 10, ingredients: [{ q: "", unit: "", name: "" }], steps: [""], festivals: [], photos: [] };
+  const title = inp({ required: true, value: r.title || "" }), cat = sel(CATS, r.category), serves = inp({ type: "number", min: 1, value: r.serves });
+  const story = h("textarea", { placeholder: "Where this recipe comes from, who taught it, when it's served.", value: r.story || "" });
+  const tips = h("textarea", { placeholder: "Large-batch tips, timing, pot sizes.", value: r.tips || "" });
+  const vnote = h("textarea", { placeholder: "How to make it vegan (e.g., coconut milk for milk, oil for ghee).", value: r.vegan_note || "" });
+  const vegan = h("input", { type: "checkbox", checked: r.vegan || null }), source = inp({ value: r.source || "", placeholder: "Family recipe, temple kitchen, book title and page" });
+  const fests = new Set(r.festivals || []); const photos = [...(r.photos || [])];
+  const ingBox = h("div", { class: "stack" }), stepBox = h("div", { class: "stack" }), photoBox = h("div", { class: "row" });
+  let ings = (r.ingredients?.length ? r.ingredients : [{ q: "", unit: "", name: "" }]).map((g) => ({ ...g })), steps = [...(r.steps?.length ? r.steps : [""])];
+  const warn = h("div");
+  const check = () => { const txt = (ings.map((g) => g.name).join(" ") + " " + steps.join(" ")).toLowerCase(); const bad = BLOCK.filter((b) => new RegExp("\\b" + b + "\\b").test(txt)); warn.replaceChildren(...(bad.length ? [h("p", { class: "warn", text: `Not offerable to Krishna: ${[...new Set(bad)].join(", ")}. Please remove these.` })] : [])); return !bad.length; };
+  const drawIng = () => ingBox.replaceChildren(...ings.map((g, i) => h("div", { class: "irow" },
+    inp({ value: g.q, placeholder: "2", "aria-label": "Amount", oninput: (e) => { g.q = e.target.value; } }), inp({ value: g.unit, placeholder: "cups", list: "units", "aria-label": "Unit", oninput: (e) => { g.unit = e.target.value; } }),
+    inp({ value: g.name, placeholder: "basmati rice", "aria-label": "Ingredient", oninput: (e) => { g.name = e.target.value; check(); } }), h("button", { type: "button", class: "btn ghost", "aria-label": "Remove", onclick: () => { ings.splice(i, 1); drawIng(); } }, "×"))), h("button", { type: "button", class: "btn ghost small", onclick: () => { ings.push({ q: "", unit: "", name: "" }); drawIng(); } }, "+ Ingredient"));
+  const drawSteps = () => stepBox.replaceChildren(...steps.map((s, i) => h("div", { class: "row", style: "align-items:start" }, h("textarea", { value: s, style: "flex:1;min-height:60px", "aria-label": `Step ${i + 1}`, oninput: (e) => { steps[i] = e.target.value; check(); } }), h("button", { type: "button", class: "btn ghost", "aria-label": "Remove", onclick: () => { steps.splice(i, 1); drawSteps(); } }, "×"))), h("button", { type: "button", class: "btn ghost small", onclick: () => { steps.push(""); drawSteps(); } }, "+ Step"));
+  const drawPhotos = () => photoBox.replaceChildren(...photos.map((p, i) => h("div", { style: "position:relative" }, h("img", { src: publicUrl(p), alt: "", style: "width:96px;height:72px;object-fit:cover;border-radius:10px" }), h("button", { type: "button", class: "btn ghost small", onclick: () => { photos.splice(i, 1); drawPhotos(); } }, "Remove"))),
+    h("label", { class: "btn ghost small" }, "+ Photo", h("input", { type: "file", accept: "image/*", style: "display:none", onchange: async (e) => { const f = e.target.files[0]; if (!f) return; try { photos.push(await upload(f)); drawPhotos(); } catch (er) { oops(er); } } })));
+  drawIng(); drawSteps(); drawPhotos();
+  app.replaceChildren(h("div", { class: "head" }, h("h1", { text: id ? "Edit recipe" : "Share a recipe" }), h("p", { class: "note", text: "Write it the way you cook it. Others will confirm and rate it." })),
+    h("datalist", { id: "units" }, Object.keys(UNITS).map((u) => h("option", { value: u }))),
+    h("form", { class: "f", style: "max-width:800px", onsubmit: async (e) => {
+      e.preventDefault(); if (!check()) { toast("Please remove items that can't be offered"); return; }
+      const row = { title: title.value.trim(), category: cat.value, serves: Math.max(1, Math.round(num(serves.value))), story: story.value.trim() || null, tips: tips.value.trim() || null, vegan: vegan.checked, vegan_note: vnote.value.trim() || null, source: source.value.trim() || null, festivals: [...fests], photos,
+        ingredients: ings.filter((g) => g.name.trim()).map((g) => ({ q: num(g.q), unit: g.unit.trim(), name: g.name.trim() })), steps: steps.map((s) => s.trim()).filter(Boolean), updated_at: new Date().toISOString() };
+      try { if (id) await run(sb.from("recipes").update(row).eq("id", id)); else { const made = await run(sb.from("recipes").insert({ ...row, author: S.user.id, author_name: S.profile?.name || null }).select("id").single()); id = made.id; }
+        toast("Recipe saved"); go("#/recipe/" + id); } catch (er) { oops(er); }
+    } },
+      h("fieldset", { class: "panel" }, h("legend", { text: "About" }), field("Title", title), h("div", { class: "two" }, field("Category", cat), field("Serves", serves)), field("Story", story),
+        h("div", { class: "chips", role: "group", "aria-label": "Festivals" }, FESTS.map((f) => { const b = h("button", { type: "button", class: "chip", "aria-pressed": fests.has(f) ? "true" : "false" }, f); b.onclick = () => { fests.has(f) ? fests.delete(f) : fests.add(f); b.setAttribute("aria-pressed", fests.has(f)); }; return b; }))),
+      h("fieldset", { class: "panel" }, h("legend", { text: "Ingredients" }), ingBox, warn),
+      h("fieldset", { class: "panel" }, h("legend", { text: "Method" }), stepBox),
+      h("fieldset", { class: "panel" }, h("legend", { text: "Photos, tips and vegan option" }), photoBox, field("Kitchen tips", tips), h("label", { class: "check" }, vegan, "This recipe is vegan as written"), field("Vegan option", vnote), field("Source", source, "Please don't copy whole recipes from books without the author's permission.")),
+      h("div", { class: "row" }, h("button", { class: "btn primary", type: "submit" }, "Save recipe"), id ? h("button", { type: "button", class: "btn ghost danger", onclick: async () => { if (!confirm("Delete this recipe?")) return; try { await run(sb.from("recipes").delete().eq("id", id)); go("#/recipes"); } catch (er) { oops(er); } } }, "Delete") : null)));
+}
+
+// ---------- calendar ----------
+async function renderCalendar() {
+  const evs = await run(sb.from("events").select("id,title,kind,starts_at,city,venue,slug,org_id").eq("visibility", "public").gte("starts_at", new Date(Date.now() - 864e5).toISOString()).order("starts_at").limit(200));
+  const city = inp({ type: "search", placeholder: "Filter by city", "aria-label": "City", value: S.orgs[0]?.city?.split(",")[0] || "" });
+  const list = h("div", { class: "grid" });
+  const draw = () => { const t = city.value.toLowerCase().trim(); const l = evs.filter((e) => !t || (e.city || "").toLowerCase().includes(t)); list.replaceChildren(...(l.length ? l.map((e) => h("a", { class: "card", href: "#/e/" + e.slug }, h("span", { class: "kick", text: e.kind }), h("h3", { text: e.title }), h("span", { class: "note", text: `${fmtDate(e.starts_at)} · ${fmtTime(e.starts_at)}` }), h("span", { class: "note", text: [e.venue, e.city].filter(Boolean).join(", ") }))) : [h("p", { class: "note", text: t ? "No public programs found for that city yet." : "No public programs yet." })])); };
+  city.oninput = draw; draw();
+  app.replaceChildren(h("div", { class: "head" }, h("h1", { text: "Festival calendar" }), h("p", { class: "sub", text: "Public programs shared by groups on Festival Seva, and the Vaishnava calendar for your location." })),
+    h("div", { class: "cols" },
+      h("div", { class: "stack" }, h("div", { class: "spread" }, h("h2", { text: "Coming programs" }), h("div", { style: "width:min(260px,100%)" }, city)), list),
+      h("div", { class: "stack" },
+        h("div", { class: "panel" }, h("h2", { text: "Vaishnava calendar" }), h("p", { text: "Festival and Ekadasi dates, and break-fast times, depend on your location. Use a calendar calculated for your city:" }),
+          h("ul", {}, h("li", {}, h("a", { href: "https://www.vaisnavacalendar.info/", target: "_blank", rel: "noopener" }, "Vaisnava Calendar online"), " (choose your location)"), h("li", {}, "Your temple's printed or posted calendar"), h("li", {}, "GCal (Gaurabda Calendar) software used by ISKCON temples")),
+          h("p", { class: "note", text: "We will add location-based dates inside the app in a later stage." })),
+        h("div", { class: "panel" }, h("h2", { text: "Fasting guide" }), h("ul", { class: "list" }, Object.entries(FASTING).map(([k, v]) => h("li", { style: "display:block" }, h("strong", { text: k }), h("p", { class: "note", text: v }))))))));
+}
+
+// ---------- plans and support ----------
+function renderSupport() {
+  const plan = S.profile?.plan || "free";
+  const buy = (url, label) => url ? h("a", { class: "btn primary", href: url + (S.user ? (url.includes("?") ? "&" : "?") + "client_reference_id=" + S.user.id + (S.user.email ? "&prefilled_email=" + encodeURIComponent(S.user.email) : "") : ""), target: "_blank", rel: "noopener" }, label) : h("span", { class: "note", text: "Online payment opens soon." });
+  app.replaceChildren(h("div", { class: "head" }, h("h1", { text: "Plans and support" }), h("p", { class: "sub", text: "Simple programs are free. Supporters keep Festival Seva growing." })),
+    h("div", { class: "cols3" },
+      h("div", { class: "plan" + (plan === "free" ? " hl" : "") }, h("h2", { text: "Free" }), h("div", { class: "price", text: "$0" }), h("ul", {}, ["Groups, programs and checklists", "Prasadam calculator, menus and shopping lists", "Recipe library", "Guest page with RSVP and questions", "Group and program chat"].map((x) => h("li", { text: x }))), plan === "free" ? h("span", { class: "badge", text: "Your plan" }) : null),
+      h("div", { class: "plan hl" }, h("h2", { text: "Supporter" }), h("div", { class: "price", text: "$1/month" }), h("p", { class: "note", text: "or $12 a year" }), h("ul", {}, ["Everything in Free", "Supports development of new features", "Early access to AI helpers and the WhatsApp bridge"].map((x) => h("li", { text: x }))),
+        plan === "supporter" ? h("span", { class: "badge ok", text: "Thank you for supporting!" }) : h("div", { class: "row" }, buy(C.stripeMonthly, "$1 a month"), buy(C.stripeYearly, "$12 a year")), h("p", { class: "note", text: "Secure payment by Stripe. Cancel any time." })),
+      h("div", { class: "plan" }, h("h2", { text: "Large events" }), h("div", { class: "price", text: "Let's talk" }), h("ul", {}, ["Ratha Yatras and festivals of thousands", "Custom setup, training and features", "Multiple temples and regions"].map((x) => h("li", { text: x }))),
+        h("a", { class: "btn ghost", href: "mailto:" + (C.developerEmail || "") + "?subject=" + encodeURIComponent("Festival Seva for a large event") }, "Contact the developer"))));
+}
+
+
+// ---------- festival archive: past programs, festival files, templates ----------
+const ARCHIVE_FORMAT = "festival-seva-archive";
+async function archiveList(body, orgIds) {
+  const evs = await run(sb.from("events").select("*").in("org_id", orgIds).order("starts_at", { ascending: false }));
+  const past = evs.filter((e) => e.archived_at || (e.starts_at && new Date(e.starts_at).getTime() < Date.now() - 864e5));
+  const q = inp({ type: "search", placeholder: "Search by name, type or year", "aria-label": "Search the archive" });
+  const grid = h("div", { class: "grid" });
+  const draw = () => {
+    const t = q.value.toLowerCase().trim();
+    const l = past.filter((e) => !t || `${e.title} ${e.kind} ${e.city || ""} ${e.starts_at ? new Date(e.starts_at).getFullYear() : ""}`.toLowerCase().includes(t));
+    grid.replaceChildren(...(l.length ? l.map((e) => h("div", { class: "card" }, h("span", { class: "kick", text: `${e.kind} · ${e.starts_at ? new Date(e.starts_at).getFullYear() : "No date"}` }), h("h3", { text: e.title }),
+      h("span", { class: "note", text: [fmtDate(e.starts_at), e.city, `${num(e.expected)} expected`].filter(Boolean).join(" · ") }), e.archived_at ? h("span", { class: "badge", text: "Archived" }) : h("span", { class: "badge sky", text: "Past" }),
+      h("div", { class: "row" }, h("a", { class: "btn ghost small", href: "#/event/" + e.id }, "Open"), h("button", { class: "btn ghost small", onclick: () => exportEvent(e).catch(oops) }, "Download file"),
+        isLeader(e.org_id) ? h("button", { class: "btn ghost small", onclick: () => reuseEvent(e).catch(oops) }, "Reuse") : null))) : [h("p", { class: "note", text: past.length ? "Nothing matches." : "Past and archived programs will appear here." })]));
+  };
+  q.oninput = draw; draw();
+  body.append(h("div", { class: "spread" }, h("h2", { text: "Archive" }), h("div", { class: "row" }, h("div", { style: "width:min(260px,100%)" }, q), h("a", { class: "btn ghost", href: "#/archive-file" }, "Open a festival file"))),
+    h("p", { class: "note", text: "Every program is kept with its menu, checklist, teams, RSVPs, chat and saved links. Download any program as a festival file to keep offline or share, and open it again later, like opening a company file." }), grid);
+}
+async function renderArchive() {
+  app.replaceChildren(h("div", { class: "head" }, h("h1", { text: "Festival archive" }), h("p", { class: "sub", text: "Look back, learn and reuse what worked." })));
+  const body = h("div", { class: "stack" }); app.append(body);
+  if (!S.orgs.length) { body.append(empty("No groups yet", "Join or create a group to keep an archive. You can still open a festival file.", h("a", { class: "btn primary", href: "#/archive-file" }, "Open a festival file"))); return; }
+  await archiveList(body, S.orgs.map((o) => o.id));
+}
+async function buildBundle(ev, withGuests) {
+  const [tasks, teams, menu, rsvps, gq, msgs, saves] = await Promise.all([
+    run(sb.from("tasks").select("area,title,due,done,sort,team_id").eq("event_id", ev.id)),
+    run(sb.from("teams").select("id,name,leader_name,assistants,contact,notes").eq("event_id", ev.id)),
+    run(sb.from("menu_items").select("plates, recipes(id,title,category,serves,ingredients,steps,vegan,vegan_note,tips,source,festivals,story)").eq("event_id", ev.id)),
+    run(sb.from("rsvps").select("name,contact,adults,kids,note,created_at").eq("event_id", ev.id)),
+    run(sb.from("guest_questions").select("question,answer,created_at").eq("event_id", ev.id)),
+    run(sb.from("messages").select("user_name,body,created_at").eq("event_id", ev.id).order("created_at")),
+    run(sb.from("saves").select("url,title,note,category,share_with,created_at").eq("event_id", ev.id)),
+  ]);
+  const teamName = Object.fromEntries(teams.map((t) => [t.id, t.name]));
+  const org = S.orgs.find((o) => o.id === ev.org_id);
+  const { id, org_id, slug, created_by, ...evCopy } = ev;
+  return {
+    format: ARCHIVE_FORMAT, version: 1, exported_at: new Date().toISOString(), group: org?.name || null,
+    event: evCopy,
+    teams: teams.map(({ id, ...t }) => t),
+    tasks: tasks.map(({ team_id, ...t }) => ({ ...t, team: teamName[team_id] || null })),
+    menu: menu.filter((m) => m.recipes).map((m) => ({ plates: m.plates, recipe: m.recipes })),
+    rsvp_totals: { count: rsvps.length, adults: rsvps.reduce((a, r) => a + num(r.adults), 0), kids: rsvps.reduce((a, r) => a + num(r.kids), 0) },
+    rsvps: withGuests ? rsvps : rsvps.map((r) => ({ adults: r.adults, kids: r.kids, created_at: r.created_at })),
+    guest_questions: gq, chat: msgs, saved: saves,
+  };
+}
+async function exportEvent(ev) {
+  const withGuests = confirm("Include guests' names and contact details in the file?\n\nOK = include them (keep the file private)\nCancel = counts only");
+  const b = await buildBundle(ev, withGuests);
+  const name = `${ev.title.replace(/[^\w\s-]+/g, "").trim().replace(/\s+/g, "-") || "festival"}.festival.json`;
+  const a = h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(b, null, 1)], { type: "application/json" })), download: name });
+  document.body.append(a); a.click(); a.remove();
+  toast("Festival file downloaded");
+}
+async function reuseEvent(ev) {
+  const b = await buildBundle(ev, false);
+  await restoreBundle(b, ev.org_id);
+}
+async function restoreBundle(b, orgId) {
+  if (!isLeader(orgId)) { toast("Only leaders can add programs to this group"); return; }
+  const when = prompt(`New date and time for "${b.event.title}" (YYYY-MM-DD HH:MM), or leave blank to set later:`, "");
+  if (when === null) return;
+  const start = when.trim() ? new Date(when.trim().replace(" ", "T")) : null;
+  if (start && isNaN(start)) { toast("Please use the format 2027-08-14 18:00"); return; }
+  const old = b.event.starts_at ? new Date(b.event.starts_at) : null;
+  const shift = start && old ? start.getTime() - old.getTime() : null;
+  const e = b.event;
+  const year = start ? start.getFullYear() : null;
+  const title = (e.title || "Program").replace(/\b(19|20)\d\d\b/, year || "$&");
+  const made = await run(sb.from("events").insert({ org_id: orgId, title, kind: e.kind, starts_at: start ? start.toISOString() : null, hours: e.hours, venue: e.venue, address: e.address, city: e.city, lat: e.lat, lng: e.lng, expected: e.expected, kids_pct: e.kids_pct, setting: e.setting, fasting: e.fasting, visibility: "members", description: e.description, faq: e.faq || [], settings: e.settings || {}, notes: `Made from "${e.title}" (${fmtDate(e.starts_at)})` }).select().single());
+  const teams = b.teams?.length ? await run(sb.from("teams").insert(b.teams.map((t) => ({ event_id: made.id, name: t.name, leader_name: t.leader_name, assistants: t.assistants, contact: t.contact, notes: t.notes }))).select("id,name")) : [];
+  const T = Object.fromEntries(teams.map((t) => [t.name, t.id]));
+  if (b.tasks?.length) await run(sb.from("tasks").insert(b.tasks.map((t, i) => ({ event_id: made.id, area: t.area, title: t.title, sort: t.sort ?? i, done: false, team_id: T[t.team] || null, due: t.due && shift != null ? new Date(new Date(t.due + "T12:00").getTime() + shift).toISOString().slice(0, 10) : null }))));
+  for (const m of b.menu || []) {
+    let rid = m.recipe?.id;
+    const found = rid ? await run(sb.from("recipes").select("id").eq("id", rid).maybeSingle()) : null;
+    if (!found && m.recipe) { const { id, ...r } = m.recipe; rid = (await run(sb.from("recipes").insert({ ...r, author: S.user.id, author_name: S.profile?.name || null, level: "community" }).select("id").single())).id; }
+    if (rid) await run(sb.from("menu_items").insert({ event_id: made.id, recipe_id: rid, plates: m.plates }));
+  }
+  toast("New program made from the archive"); go("#/event/" + made.id);
+}
+function renderArchiveFile() {
+  const out = h("div", { class: "stack" });
+  const file = h("input", { type: "file", accept: ".json,application/json", "aria-label": "Festival file" });
+  file.onchange = async () => {
+    const f = file.files[0]; if (!f) return;
+    try { const b = JSON.parse(await f.text()); if (b.format !== ARCHIVE_FORMAT) throw new Error("This isn't a Festival Seva festival file"); viewBundle(b, out); }
+    catch (e) { out.replaceChildren(h("p", { class: "warn", text: e.message || "The file could not be read" })); }
+  };
+  app.replaceChildren(h("div", { class: "head" }, h("h1", { text: "Open a festival file" }), h("p", { class: "sub", text: "Load a saved festival to look through it here. Nothing is uploaded until you choose to restore it." })),
+    h("div", { class: "panel" }, field("Choose a .festival.json file", file)), out);
+}
+function viewBundle(b, out) {
+  const e = b.event, c = calc(e);
+  const items = (b.menu || []).map((m) => ({ plates: m.plates, recipes: m.recipe }));
+  const list = shoppingList(items);
+  const leadOrgs = S.orgs.filter((o) => isLeader(o.id));
+  const orgSel = leadOrgs.length ? sel(leadOrgs.map((o) => [o.id, o.name]), leadOrgs[0].id, { "aria-label": "Group", style: "width:auto" }) : null;
+  const areas = [...new Set((b.tasks || []).map((t) => t.area))];
+  out.replaceChildren(
+    h("div", { class: "guest-hero" }, h("span", { class: "kick", style: "color:#e0b13a", text: `${b.group || "Festival file"} · ${e.kind} · saved ${fmtDate(b.exported_at)}` }), h("h1", { text: e.title }), h("p", { text: [fmtDate(e.starts_at), e.venue, e.city].filter(Boolean).join(" · ") })),
+    h("div", { class: "row noprint" }, orgSel && S.user ? h("form", { class: "row", onsubmit: (ev) => { ev.preventDefault(); restoreBundle(b, orgSel.value).catch(oops); } }, orgSel, h("button", { class: "btn primary", type: "submit" }, "Restore as a new program")) : h("p", { class: "note", text: "Sign in as a group leader to restore this festival as a new program." }), h("button", { class: "btn ghost", onclick: () => print() }, "Print")),
+    h("div", { class: "stats" }, stat(num(e.expected), "expected"), stat(b.rsvp_totals?.count ?? 0, "RSVPs"), stat(fmtN(c.plates), "plates planned"), stat(`${(b.tasks || []).filter((t) => t.done).length}/${(b.tasks || []).length}`, "checklist done"), stat((b.chat || []).length, "chat messages")),
+    e.notes ? h("p", { class: "note", text: e.notes }) : null,
+    h("div", { class: "cols" },
+      h("div", { class: "panel" }, h("h2", { text: "Menu" }), items.length ? h("ul", { class: "list" }, items.map((m) => h("li", {}, h("span", { class: "grow", text: m.recipes.title }), h("span", { class: "note", text: `${m.plates} plates` })))) : h("p", { class: "note", text: "No menu saved." })),
+      h("div", { class: "panel" }, h("h2", { text: "Shopping list" }), list.length ? h("ul", { class: "ing" }, list.map((l) => h("li", {}, h("span", { class: "q", text: showQty(l.qty, l.unit) }), h("span", { text: l.name })))) : h("p", { class: "note", text: "No list." }))),
+    h("div", { class: "panel" }, h("h2", { text: "Teams" }), (b.teams || []).length ? h("ul", { class: "list" }, b.teams.map((t) => h("li", {}, h("strong", { text: t.name }), h("span", { class: "grow note", text: [t.leader_name && "Leader: " + t.leader_name, t.assistants && "Assistants: " + t.assistants, t.notes].filter(Boolean).join(" · ") })))) : h("p", { class: "note", text: "No teams saved." })),
+    ...areas.map((a) => h("div", { class: "panel" }, h("h2", { text: a }), h("ul", { class: "list" }, b.tasks.filter((t) => t.area === a).map((t) => h("li", { class: "task" + (t.done ? " done" : "") }, h("span", { text: t.done ? "✓" : "○" }), h("span", { class: "grow", text: t.title }), t.team ? h("span", { class: "note", text: t.team }) : null))))),
+    (b.guest_questions || []).length ? h("div", { class: "panel" }, h("h2", { text: "Guest questions" }), h("ul", { class: "list" }, b.guest_questions.map((q) => h("li", { style: "display:block" }, h("strong", { text: q.question }), h("p", { class: "note", text: q.answer || "No answer recorded" }))))) : null,
+    (b.chat || []).length ? h("div", { class: "panel" }, h("h2", { text: "Chat log" }), h("div", { class: "msgs", style: "max-height:420px;padding:0" }, b.chat.map((m) => h("div", { class: "m" }, h("span", { class: "who", text: `${m.user_name || "Member"} · ${fmtDate(m.created_at, { month: "short", day: "numeric" })} ${fmtTime(m.created_at)}` }), m.body)))) : null,
+    (b.saved || []).length ? h("div", { class: "panel" }, h("h2", { text: "Saved links and notes" }), h("ul", { class: "list" }, b.saved.map((x) => h("li", { style: "display:block" }, h("strong", { text: x.title || x.url || x.category }), x.url ? h("a", { href: x.url, target: "_blank", rel: "noopener", style: "display:block;word-break:break-all", text: x.url }) : null, x.note ? h("p", { class: "note", text: x.note }) : null)))) : null);
+}
+
+// ---------- feedback inbox (app admins) ----------
+async function renderInbox() {
+  if (!S.appAdmin) { app.replaceChildren(empty("Admins only", "This inbox is for the app's developers.")); return; }
+  const list = await run(sb.from("feedback").select("*").order("created_at", { ascending: false }).limit(300));
+  app.replaceChildren(h("div", { class: "head" }, h("h1", { text: "Feedback inbox" })),
+    list.length ? h("div", { class: "stack" }, list.map((f) => {
+      const rep = h("textarea", { value: f.reply || "", placeholder: "Reply to the user", "aria-label": "Reply" });
+      const st = sel(["new", "seen", "planned", "done"], f.status, { "aria-label": "Status", style: "width:auto" });
+      return h("form", { class: "panel f", onsubmit: async (e) => { e.preventDefault(); try { await run(sb.from("feedback").update({ reply: rep.value.trim() || null, status: st.value }).eq("id", f.id)); toast("Saved"); } catch (er) { oops(er); } } },
+        h("div", { class: "spread" }, h("span", { class: "badge", text: f.kind }), h("span", { class: "note", text: `${fmtDate(f.created_at)} · ${f.page || ""}` })), h("p", { style: "white-space:pre-line", text: f.body }), rep, h("div", { class: "row" }, st, h("button", { class: "btn ghost small", type: "submit" }, "Save")));
+    })) : h("p", { class: "note", text: "No feedback yet." }));
+}
+
+// ---------- help and feedback dock ----------
+const HELP = [
+  ["create group start temple centre", "Go to Home and choose Create a group. You become its admin and get an invite code to share."],
+  ["join invite code member", "Sign in, then type the invite code on the Home page and press Join."],
+  ["new program event festival plan create", "Open your group and choose + New program. Pick the type, date, place and expected guests; a checklist and teams are made for you."],
+  ["prasadam quantity plates how much rice dal calculate", "Open the program, then Prasadam. It shows plates needed (with extra for unexpected guests) and a rice, dal and sabji guide. Add recipes to the menu to get a scaled shopping list."],
+  ["shopping list ingredients scale", "Add dishes on the program's Prasadam tab. The shopping list combines every ingredient, scaled to the plates you set."],
+  ["recipe share add rate like vegan", "Go to Recipes and choose + Share a recipe. Others can rate, like and mark I cooked this. Use the Vegan only filter to find vegan dishes."],
+  ["team leader assistant volunteer seva assign", "On the program's Teams tab, add teams, choose a leader and list assistants. Assign checklist tasks to a team."],
+  ["online busy status presence hide", "Use the status menu at the top: Online, Busy (you say how many minutes until you reply), Away, or Hide my status."],
+  ["chat message whatsapp log summary", "Each group and program has a chat that keeps a log. Use Summarize and suggest tasks to spot questions and to-dos, and Share on WhatsApp to send a summary."],
+  ["guest rsvp link faq question page share", "Make the program Public or Unlisted in Settings. The Plan tab then shows the guest page link with RSVP, a question helper and ways to give."],
+  ["donate donation zelle venmo cash app qr bank give", "Group admins open the group's Donations tab to add Zelle, Venmo, Cash App, card links, checks or QR codes. Bank details can be members-only."],
+  ["save link ai chatgpt bookmark smart", "Use Smart save from Home, or drag the Save to Festival Seva button to your bookmarks bar to save any page or selected AI answer."],
+  ["weather date clash conflict", "When planning a program, press Check date, clashes and weather. It looks for other programs that day and shows the 16-day forecast."],
+  ["calendar ekadasi fasting vaishnava", "The Calendar page lists public programs and links to a location-based Vaishnava calendar, plus a fasting guide."],
+  ["garland size deity flowers", "Open your group, then Garlands, for typical sizes, how to string a garland, and your saved Deity sizes."],
+  ["supplier vendor contact grocery flowers rental", "Open your group, then Suppliers, to save contacts, phone numbers and order links."],
+  ["archive past history old file export download load open template reuse last year", "Past programs are in each group's Archive tab (or Festival archive on Home). Download a program as a festival file, open it later with Open a festival file, or use Reuse to copy it for next year."],
+  ["invite link admin co-admin add leader role google gmail login", "Group admins open the group's People tab and create an invite link for a role: member, leader or admin. People who open it sign in with Google or email and join with that role."],
+  ["switch group change company temple multiple", "Use the group menu at the top of the page to switch between your groups, like switching company files."],
+  ["price cost plan supporter pay stripe subscription", "Simple features are free. The Supporter plan is $1 a month or $12 a year. For large events, contact the developer from the Support page."],
+];
+function helpAnswer(q) {
+  const qw = words(q); let best = null, score = 0;
+  for (const [k, a] of HELP) { const kw = k.split(" "); const s = qw.filter((w) => kw.some((x) => x.startsWith(w.slice(0, 4)) || w.startsWith(x.slice(0, 4)))).length / Math.max(1, qw.length); if (s > score) { score = s; best = a; } }
+  return score >= 0.3 ? best : null;
+}
+const dock = document.getElementById("dock"), fab = document.getElementById("fab");
+let dockTab = "ask";
+const helpLog = [{ who: "a", text: "Hare Krishna! Ask me how to do anything in Festival Seva, or send feedback to the developer." }];
+function closeDock() { dock.hidden = true; fab.setAttribute("aria-expanded", "false"); fab.focus(); }
+fab.onclick = () => { if (dock.hidden) { dock.hidden = false; fab.setAttribute("aria-expanded", "true"); drawDock(); } else closeDock(); };
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !dock.hidden) closeDock(); });
+async function sendFeedback(kind, body) {
+  if (!S.user) { toast("Please sign in to send feedback"); return false; }
+  try { await run(sb.from("feedback").insert({ user_id: S.user.id, kind, body, page: location.hash || "#/" })); toast("Sent to the developer. Thank you!"); return true; } catch (e) { oops(e); return false; }
+}
+async function drawDock() {
+  const body = h("div", { class: "dbody" });
+  dock.replaceChildren(h("header", {}, h("h2", { text: "Help and feedback" }), h("button", { class: "x", "aria-label": "Close", onclick: closeDock }, "×")),
+    h("div", { class: "dtabs", role: "tablist" }, [["ask", "Ask"], ["feedback", "Feedback"]].map(([k, l]) => h("button", { role: "tab", "aria-selected": dockTab === k ? "true" : "false", onclick: () => { dockTab = k; drawDock(); } }, l))), body);
+  if (dockTab === "ask") {
+    const draw = () => { body.replaceChildren(...helpLog.map((m) => h("div", { class: "m" + (m.who === "u" ? " me" : ""), text: m.text })), ...(helpLog.at(-1).offer ? [h("button", { class: "btn ghost small", onclick: async () => { if (await sendFeedback("Question", helpLog.at(-1).offer)) { helpLog.push({ who: "a", text: "Sent. The developer will reply in your Feedback tab." }); draw(); } } }, "Send this question to the developer")] : [])); body.scrollTop = body.scrollHeight; };
+    draw();
+    const ta = h("textarea", { placeholder: "How do I…", "aria-label": "Your question", rows: 1 });
+    dock.append(h("form", { class: "ask", onsubmit: (e) => { e.preventDefault(); const q = ta.value.trim(); if (!q) return; ta.value = ""; helpLog.push({ who: "u", text: q }); const a = helpAnswer(q); helpLog.push(a ? { who: "a", text: a } : { who: "a", text: "I don't know that one yet.", offer: q }); draw(); } }, ta, h("button", { class: "btn blue", type: "submit" }, "Ask")));
+  } else {
+    const kind = sel(["Idea", "Problem", "Question", "Request for admin"], "Idea", { "aria-label": "Type" });
+    const ta = h("textarea", { placeholder: "Tell us what would help, or what went wrong.", "aria-label": "Feedback" });
+    body.append(h("form", { class: "f", onsubmit: async (e) => { e.preventDefault(); if (!ta.value.trim()) return; if (await sendFeedback(kind.value, ta.value.trim())) drawDock(); } }, kind, ta, h("button", { class: "btn primary", type: "submit" }, "Send to the developer")));
+    if (S.user) {
+      const mine = await run(sb.from("feedback").select("*").eq("user_id", S.user.id).order("created_at", { ascending: false }).limit(20)).catch(() => []);
+      if (mine.length) body.append(h("h3", { text: "Your messages" }), ...mine.map((f) => h("div", { class: "card", style: "padding:10px" }, h("span", { class: "note", text: `${f.kind} · ${f.status}` }), h("p", { text: f.body }), f.reply ? h("p", { class: "info", text: "Reply: " + f.reply }) : null)));
+    } else body.append(h("p", { class: "note", text: "Sign in to send feedback and see replies." }));
+  }
+}
+
+// ---------- start ----------
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+if (location.search.includes("url=") || location.search.includes("text=")) { if (!location.hash.startsWith("#/save")) location.hash = "#/save"; }
+window.addEventListener("hashchange", () => { render(); if (S.user) drawWho(); });
+let lastUid = null;
+if (sb) sb.auth.onAuthStateChange((evt, session) => {
+  const uid = session?.user?.id || null;
+  if (uid === lastUid) return;
+  lastUid = uid;
+  setTimeout(async () => { await loadMe(); drawWho(); render(); }, 0); // never await Supabase calls inside this callback
+});
+(async () => { try { await loadMe(); lastUid = S.user?.id || null; } catch (e) { console.error(e); } drawWho(); render(); })();
