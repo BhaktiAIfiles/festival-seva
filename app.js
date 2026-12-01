@@ -8,6 +8,8 @@ const app = document.getElementById("app");
 const S = { user: null, profile: null, orgs: [], appAdmin: false, live: [] };
 
 // ---------- tiny helpers ----------
+// Let append/replaceChildren skip empty slots (null, undefined, false) so optional parts never print "null".
+for (const m of ["append", "prepend", "replaceChildren"]) { const o = Element.prototype[m]; Element.prototype[m] = function (...k) { return o.apply(this, k.flat().filter((x) => x != null && x !== false)); }; }
 const h = (t, a = {}, ...kids) => {
   const e = document.createElement(t);
   for (const [k, v] of Object.entries(a || {})) {
