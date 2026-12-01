@@ -649,6 +649,7 @@ async function renderEventForm(orgId, ev) {
       const clashes = [...mine, ...pub.filter((p) => !mine.some((m) => m.id === p.id))].filter((x) => x.id !== ev?.id);
       out.push(clashes.length ? h("div", { class: "caution" }, h("strong", { text: "Possible clash: " }), clashes.map((c) => `${c.title} (${fmtTime(c.starts_at)}${c.city ? ", " + c.city : ""})`).join("; ")) : h("p", { class: "info", text: "No other Festival Seva programs found on that day." }));
     } else out.push(h("p", { class: "note", text: "Pick a date to check for clashes." }));
+    if (day) { const hn = await holidayNote(day).catch(() => null); if (hn) out.push(hn); }
     const g = await geocode(city.value).catch(() => null);
     if (g) out.push(await weatherBox(g.lat, g.lng, day));
     const q = encodeURIComponent(`events in ${city.value || "my city"} ${day || ""}`);
@@ -1200,22 +1201,171 @@ async function renderRecipeForm(id) {
 }
 
 // ---------- calendar ----------
-async function renderCalendar() {
-  const evs = await run(sb.from("events").select("id,title,kind,starts_at,city,venue,slug,org_id").eq("visibility", "public").gte("starts_at", new Date(Date.now() - 864e5).toISOString()).order("starts_at").limit(200));
-  const city = inp({ type: "search", placeholder: "Filter by city", "aria-label": "City", value: S.orgs[0]?.city?.split(",")[0] || "" });
-  const list = h("div", { class: "grid" });
-  const draw = () => { const t = city.value.toLowerCase().trim(); const l = evs.filter((e) => !t || (e.city || "").toLowerCase().includes(t)); list.replaceChildren(...(l.length ? l.map((e) => h("a", { class: "card", href: "#/e/" + e.slug }, h("span", { class: "kick", text: e.kind }), h("h3", { text: e.title }), h("span", { class: "note", text: `${fmtDate(e.starts_at)} · ${fmtTime(e.starts_at)}` }), h("span", { class: "note", text: [e.venue, e.city].filter(Boolean).join(", ") }))) : [h("p", { class: "note", text: t ? "No public programs found for that city yet." : "No public programs yet." })])); };
-  city.oninput = draw; draw();
-  app.replaceChildren(h("div", { class: "head" }, h("h1", { text: "Festival calendar" }), h("p", { class: "sub", text: "Public programs shared by groups on Festival Seva, and the Vaishnava calendar for your location." })),
-    h("div", { class: "cols" },
-      h("div", { class: "stack" }, h("div", { class: "spread" }, h("h2", { text: "Coming programs" }), h("div", { style: "width:min(260px,100%)" }, city)), list),
-      h("div", { class: "stack" },
-        h("div", { class: "panel" }, h("h2", { text: "Vaishnava calendar" }), h("p", { text: "Festival and Ekadasi dates, and break-fast times, depend on your location. Use a calendar calculated for your city:" }),
-          h("ul", {}, h("li", {}, h("a", { href: "https://www.vaisnavacalendar.info/", target: "_blank", rel: "noopener" }, "Vaisnava Calendar online"), " (choose your location)"), h("li", {}, "Your temple's printed or posted calendar"), h("li", {}, "GCal (Gaurabda Calendar) software used by ISKCON temples")),
-          h("p", { class: "note", text: "We will add location-based dates inside the app in a later stage." })),
-        h("div", { class: "panel" }, h("h2", { text: "Fasting guide" }), h("ul", { class: "list" }, Object.entries(FASTING).map(([k, v]) => h("li", { style: "display:block" }, h("strong", { text: k }), h("p", { class: "note", text: v }))))))));
+// ---------- holidays (Nager.Date, free, no key) ----------
+const HOLI_CACHE = {};
+async function holidays(year, cc) {
+  const k = year + cc; if (HOLI_CACHE[k]) return HOLI_CACHE[k];
+  const [ph, lw] = await Promise.all([
+    fetch(`https://date.nager.at/api/v3/PublicHolidays/${year}/${cc}`).then((r) => r.ok ? r.json() : []).catch(() => []),
+    fetch(`https://date.nager.at/api/v3/LongWeekend/${year}/${cc}`).then((r) => r.ok ? r.json() : []).catch(() => []),
+  ]);
+  return (HOLI_CACHE[k] = { ph: Array.isArray(ph) ? ph : [], lw: Array.isArray(lw) ? lw : [] });
+}
+const myCountry = () => localStorage.getItem("fs_country") || "US";
+async function holidayNote(dayISO) {
+  if (!dayISO) return null;
+  const y = +dayISO.slice(0, 4), cc = myCountry();
+  const { ph, lw } = await holidays(y, cc);
+  const hit = ph.filter((x) => x.date === dayISO && (x.global || !x.counties));
+  const regional = ph.filter((x) => x.date === dayISO && !(x.global || !x.counties));
+  const long = lw.find((w) => dayISO >= w.startDate && dayISO <= w.endDate);
+  const out = [];
+  if (hit.length) out.push(`${hit.map((x) => x.name).join(", ")} (public holiday in ${cc}). Many people are free, but some travel; venues and suppliers may be closed.`);
+  if (regional.length) out.push(`Regional holiday: ${regional.map((x) => x.name).join(", ")}.`);
+  if (long) out.push(`Falls in a ${long.dayCount}-day long weekend (${fmtDate(long.startDate + "T12:00", { month: "short", day: "numeric" })} to ${fmtDate(long.endDate + "T12:00", { month: "short", day: "numeric" })}).`);
+  return out.length ? h("div", { class: "caution" }, h("strong", { text: "Holiday check: " }), out.join(" ")) : h("p", { class: "info", text: `Not a public holiday in ${cc}.` });
+}
+function holidayPanel() {
+  const cc = sel([["US", "United States"], ["CA", "Canada"], ["GB", "United Kingdom"], ["IE", "Ireland"], ["AU", "Australia"], ["NZ", "New Zealand"], ["ZA", "South Africa"], ["DE", "Germany"], ["FR", "France"], ["NL", "Netherlands"], ["IT", "Italy"], ["ES", "Spain"], ["SE", "Sweden"], ["NO", "Norway"], ["BR", "Brazil"], ["MX", "Mexico"], ["AR", "Argentina"], ["SG", "Singapore"], ["JM", "Jamaica"]], myCountry(), { "aria-label": "Country", style: "width:auto" });
+  const yr = sel([new Date().getFullYear(), new Date().getFullYear() + 1].map(String), String(new Date().getFullYear()), { "aria-label": "Year", style: "width:auto" });
+  const box = h("div", { class: "stack" });
+  const draw = async () => {
+    localStorage.setItem("fs_country", cc.value);
+    box.replaceChildren(h("p", { class: "note", text: "Loading holidays…" }));
+    const { ph, lw } = await holidays(+yr.value, cc.value);
+    if (!ph.length) { box.replaceChildren(h("p", { class: "note", text: "Holidays for this country aren't available right now." })); return; }
+    const today = new Date().toISOString().slice(0, 10);
+    box.replaceChildren(
+      h("table", {}, h("thead", {}, h("tr", {}, h("th", { text: "Date" }), h("th", { text: "Holiday" }), h("th", { text: "Where" }))),
+        h("tbody", {}, ph.map((x) => h("tr", { style: x.date < today ? "opacity:.55" : null }, h("td", { style: "white-space:nowrap", text: fmtDate(x.date + "T12:00", { weekday: "short", month: "short", day: "numeric" }) }), h("td", { text: x.name + (x.localName && x.localName !== x.name ? ` (${x.localName})` : "") }), h("td", { class: "note", text: x.global || !x.counties ? "Nationwide" : x.counties.join(", ").replace(/[A-Z]{2}-/g, "") }))))),
+      lw.length ? h("div", {}, h("h3", { text: "Long weekends" }), h("ul", { class: "list" }, lw.map((w) => h("li", { style: w.endDate < today ? "opacity:.55" : null }, h("span", { class: "grow", text: `${fmtDate(w.startDate + "T12:00", { month: "short", day: "numeric" })} to ${fmtDate(w.endDate + "T12:00", { month: "short", day: "numeric" })}` }), h("span", { class: "badge sky", text: `${w.dayCount} days${w.needBridgeDay ? " with a bridge day" : ""}` }))))) : null,
+      h("p", { class: "note", text: "Public holidays from Nager.Date. School holiday periods differ by district; check your local school calendar." }));
+  };
+  cc.onchange = draw; yr.onchange = draw; draw();
+  return h("div", { class: "panel" }, h("div", { class: "spread" }, h("h2", { text: "Public holidays and long weekends" }), h("div", { class: "row" }, cc, yr)), box);
 }
 
+// ---------- find temples near you (OpenStreetMap, free) ----------
+const miles = (a, b) => { const R = 3958.8, t = (x) => x * Math.PI / 180; const d = Math.sin(t(b.lat - a.lat) / 2) ** 2 + Math.cos(t(a.lat)) * Math.cos(t(b.lat)) * Math.sin(t(b.lng - a.lng) / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(d)); };
+function templeFinder() {
+  const city = inp({ type: "search", placeholder: "City, State", "aria-label": "Search near", value: S.orgs[0]?.city || "" });
+  const radius = sel([["16000", "10 miles"], ["40000", "25 miles"], ["80000", "50 miles"], ["160000", "100 miles"]], "40000", { "aria-label": "Distance", style: "width:auto" });
+  const filter = inp({ type: "search", placeholder: "Filter results", "aria-label": "Filter results" });
+  const isk = h("input", { type: "checkbox" });
+  const out = h("div", { class: "stack" });
+  let results = [], center = null, label = "";
+  const draw = () => {
+    const t = filter.value.toLowerCase();
+    const l = results.filter((r) => (!t || JSON.stringify(r).toLowerCase().includes(t)) && (!isk.checked || /iskcon|hare krishna|radha|gaura|nitai|jagannath|krishna/i.test(r.name)));
+    const iskCount = results.filter((r) => /iskcon|hare krishna/i.test(r.name)).length;
+    const summary = results.length ? `Found ${results.length} Hindu temple${results.length === 1 ? "" : "s"} within ${radius.selectedOptions[0].text} of ${label}${iskCount ? `, including ${iskCount} ISKCON or Hare Krishna centre${iskCount === 1 ? "" : "s"}` : ""}. Nearest: ${results.slice(0, 3).map((r) => `${r.name} (${fmtN(r.mi, 1)} mi)`).join("; ")}.` : "";
+    out.replaceChildren(
+      results.length ? h("p", { class: "info", text: summary }) : null,
+      results.length ? h("div", { class: "row" }, h("label", { class: "check" }, isk, "ISKCON and Krishna temples only"), h("div", { style: "flex:1 1 200px" }, filter),
+        S.user && S.orgs.length ? h("button", { class: "btn ghost small", onclick: () => saveItem({ title: `Temples near ${label}`, note: summary + "\n\n" + l.map((r) => `${r.name} · ${fmtN(r.mi, 1)} mi${r.addr ? " · " + r.addr : ""}${r.web ? " · " + r.web : ""}`).join("\n"), category: "Local temples and events" }) }, "Save this list") : null) : null,
+      ...l.map((r) => h("div", { class: "card" }, h("span", { class: "kick", text: `${fmtN(r.mi, 1)} miles away` }), h("h3", { text: r.name }), r.addr ? h("p", { class: "note", text: r.addr }) : null, r.phone ? h("p", { class: "note", text: r.phone }) : null,
+        h("div", { class: "row" }, r.web ? h("a", { class: "btn ghost small", href: r.web, target: "_blank", rel: "noopener" }, "Website") : h("a", { class: "btn ghost small", href: "https://www.google.com/search?q=" + encodeURIComponent(r.name + " " + label), target: "_blank", rel: "noopener" }, "Search the web"),
+          h("a", { class: "btn ghost small", href: `https://www.google.com/maps/search/?api=1&query=${r.lat},${r.lng}`, target: "_blank", rel: "noopener" }, "Map"),
+          S.user && S.orgs.length ? h("button", { class: "btn ghost small", onclick: () => saveItem({ title: r.name, url: r.web || `https://www.openstreetmap.org/${r.type}/${r.id}`, note: [r.addr, r.phone, `${fmtN(r.mi, 1)} miles from ${label}`].filter(Boolean).join("\n"), category: "Local temples and events" }) }, "Save") : null))),
+      results.length ? h("p", { class: "note", text: "Map data © OpenStreetMap contributors. Some temples may be missing or out of date; add them at openstreetmap.org." }) : null);
+  };
+  filter.oninput = draw; isk.onchange = draw;
+  const go2 = async (e) => {
+    e?.preventDefault();
+    out.replaceChildren(h("p", { class: "note", text: "Searching…" }));
+    try {
+      const g = await geocode(city.value); if (!g) { out.replaceChildren(h("p", { class: "caution", text: "That place wasn't found. Try \"City, State\"." })); return; }
+      center = g; label = g.label;
+      const q = `[out:json][timeout:25];(nwr["amenity"="place_of_worship"]["religion"="hindu"](around:${radius.value},${g.lat},${g.lng}););out center tags 200;`;
+      const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 30000);
+      const ask = (u) => fetch(u, { method: "POST", body: "data=" + encodeURIComponent(q), headers: { "Content-Type": "application/x-www-form-urlencoded" }, signal: ctl.signal }).then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); });
+      const j = await Promise.any(["https://overpass-api.de/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://overpass.private.coffee/api/interpreter"].map(ask));
+      clearTimeout(timer); ctl.abort();
+      results = (j.elements || []).map((x) => { const t = x.tags || {}; const lat = x.lat ?? x.center?.lat, lng = x.lon ?? x.center?.lon;
+        return { id: x.id, type: x.type, name: t.name || t["name:en"] || "Hindu temple (name not listed)", lat, lng, mi: miles(g, { lat, lng }), web: t.website || t["contact:website"] || null, phone: t.phone || t["contact:phone"] || null, addr: [t["addr:housenumber"], t["addr:street"], t["addr:city"]].filter(Boolean).join(" ") || null }; })
+        .filter((x) => x.lat != null).sort((a, b) => a.mi - b.mi);
+      if (!results.length) { out.replaceChildren(h("p", { class: "note", text: "No temples found on the map in that area. Try a larger distance, or search online below." })); return; }
+      draw();
+    } catch { out.replaceChildren(h("p", { class: "caution", text: "The map search is busy right now. Please try again in a minute, or use the online search below." })); }
+  };
+  return h("div", { class: "panel" }, h("h2", { text: "Find temples near you" }),
+    h("form", { class: "row", onsubmit: go2 }, h("div", { style: "flex:1 1 220px" }, city), radius, h("button", { class: "btn primary", type: "submit" }, "Search")), out);
+}
+async function saveItem(item) {
+  if (!S.user) { toast("Sign in to save"); return; }
+  const org = S.orgs[0]; if (!org) { toast("Join or create a group first"); return; }
+  let orgId = org.id;
+  if (S.orgs.length > 1) { const pick = prompt("Save to which group?\n" + S.orgs.map((o, i) => `${i + 1}. ${o.name}`).join("\n"), "1"); if (pick === null) return; orgId = (S.orgs[Math.max(0, Math.round(num(pick)) - 1)] || org).id; }
+  try { await run(sb.from("saves").insert({ org_id: orgId, user_id: S.user.id, title: item.title || null, url: item.url || null, note: item.note || null, category: item.category || "General", share_with: item.share_with || "Everyone in the group" })); toast("Saved to your group's Saved tab"); } catch (e) { oops(e); }
+}
+
+// ---------- search events online and ask any AI ----------
+function eventSearch() {
+  const city = inp({ type: "search", value: S.orgs[0]?.city || "", placeholder: "City, State", "aria-label": "City" });
+  const from = h("input", { type: "date", value: new Date().toISOString().slice(0, 10), "aria-label": "From" });
+  const to = h("input", { type: "date", value: new Date(Date.now() + 60 * 864e5).toISOString().slice(0, 10), "aria-label": "To" });
+  const links = h("div", { class: "stack" });
+  const paste = h("textarea", { placeholder: "Paste what the AI or website found, then save it as a summary for your group.", "aria-label": "Results to save", style: "min-height:140px" });
+  const prompt_ = () => `List upcoming Hindu, ISKCON and Indian cultural festivals, temple programs and community events within 50 miles of ${city.value || "my city"} between ${from.value} and ${to.value}. Include major Vaishnava festival dates in that period and any public holidays. For each event give: name, date, time, venue, address, organizer and a link. Then write a short summary of the best dates for a new festival that avoids clashes. Only include events you can source; say if you are unsure.`;
+  const AIS = [["ChatGPT", (p) => "https://chatgpt.com/?q=" + encodeURIComponent(p)], ["Claude", (p) => "https://claude.ai/new?q=" + encodeURIComponent(p)], ["Perplexity", (p) => "https://www.perplexity.ai/search?q=" + encodeURIComponent(p)], ["Gemini", () => "https://gemini.google.com/app"], ["Copilot", () => "https://copilot.microsoft.com/"]];
+  const draw = () => {
+    const c = city.value || "near me", q = (x) => encodeURIComponent(x);
+    links.replaceChildren(
+      h("div", {}, h("strong", { text: "Search the web" }), h("div", { class: "row", style: "margin-top:6px" },
+        h("a", { class: "btn ghost small", href: "https://www.google.com/search?q=" + q(`Hindu ISKCON temple festival events ${c}`), target: "_blank", rel: "noopener" }, "Google"),
+        h("a", { class: "btn ghost small", href: "https://www.google.com/search?q=" + q(`ISKCON ${c}`) + "&tbm=lcl", target: "_blank", rel: "noopener" }, "ISKCON nearby"),
+        h("a", { class: "btn ghost small", href: "https://www.eventbrite.com/d/" + (c.split(",")[0].trim().toLowerCase().replace(/\s+/g, "-") || "online") + "/hindu/", target: "_blank", rel: "noopener" }, "Eventbrite"),
+        h("a", { class: "btn ghost small", href: "https://www.facebook.com/events/search/?q=" + q(`Hindu ${c}`), target: "_blank", rel: "noopener" }, "Facebook events"),
+        h("a", { class: "btn ghost small", href: "https://www.meetup.com/find/?keywords=" + q("kirtan") + "&location=" + q(c), target: "_blank", rel: "noopener" }, "Meetup"))),
+      h("div", {}, h("strong", { text: "Ask an AI" }), h("p", { class: "note", text: "Opens the AI with your question ready (for Gemini and Copilot it's copied, so paste it in). Use whichever AI you have." }),
+        h("div", { class: "row" }, AIS.map(([n, f]) => h("a", { class: "btn ghost small", href: f(prompt_()), target: "_blank", rel: "noopener", onclick: () => { navigator.clipboard?.writeText(prompt_()).catch(() => {}); } }, n)), h("button", { type: "button", class: "btn ghost small", onclick: () => copy(prompt_()) }, "Copy question"))));
+  };
+  [city, from, to].forEach((x) => x.addEventListener("input", draw)); draw();
+  return h("div", { class: "panel" }, h("h2", { text: "Find events online" }),
+    h("div", { class: "two" }, field("Near", city), field("From", from), field("To", to)), links,
+    h("div", { class: "f" }, h("strong", { text: "Save what you found" }), paste,
+      h("div", { class: "row" }, h("button", { class: "btn primary small", onclick: () => { if (!paste.value.trim()) { toast("Paste the results first"); return; } saveItem({ title: `Events near ${city.value} (${from.value} to ${to.value})`, note: paste.value.trim(), category: "Local temples and events" }).then(() => { paste.value = ""; }); } }, "Save summary"),
+        h("span", { class: "note", text: "AI answers can be wrong. Check dates with the organizer before planning around them." }))));
+}
+function addOutsideEvent() {
+  const leadOrgs = S.orgs.filter((o) => isLeader(o.id)); if (!leadOrgs.length) return null;
+  const org = sel(leadOrgs.map((o) => [o.id, o.name]), leadOrgs[0].id);
+  const title = inp({ required: true, placeholder: "Diwali Mela at Hindu Temple of …" }), when = h("input", { type: "datetime-local", required: true }), venue = inp({}), city = inp({ value: leadOrgs[0].city || "" }), link = inp({ type: "url", placeholder: "https://" });
+  const vis = sel([["members", "Only my group"], ["public", "Everyone (festival calendar)"]], "members");
+  return h("form", { class: "panel f", onsubmit: async (e) => {
+    e.preventDefault();
+    try { const g = await geocode(city.value).catch(() => null);
+      await run(sb.from("events").insert({ org_id: org.value, title: title.value.trim(), kind: "Other", starts_at: new Date(when.value).toISOString(), venue: venue.value.trim() || null, city: city.value.trim() || null, lat: g?.lat, lng: g?.lng, visibility: vis.value, expected: 0, description: link.value.trim() ? "More information: " + link.value.trim() : null, settings: { external: true, link: link.value.trim() || null } }));
+      toast("Added to the calendar"); render(); } catch (er) { oops(er); }
+  } }, h("h2", { text: "Add an outside event" }), h("p", { class: "note", text: "Put other temples' programs and local events on your calendar so your team can avoid clashes or attend together." }),
+    h("div", { class: "two" }, field("Group", org), field("Event", title), field("When", when), field("Venue", venue), field("City", city), field("Web page", link), field("Show to", vis)), h("button", { class: "btn primary", type: "submit" }, "Add to calendar"));
+}
+
+async function renderCalendar() {
+  const since = new Date(Date.now() - 864e5).toISOString();
+  const pub = await run(sb.from("events").select("id,title,kind,starts_at,city,venue,slug,org_id,settings,visibility").eq("visibility", "public").gte("starts_at", since).order("starts_at").limit(200));
+  const mine = S.orgs.length ? await run(sb.from("events").select("id,title,kind,starts_at,city,venue,slug,org_id,settings,visibility").in("org_id", S.orgs.map((o) => o.id)).gte("starts_at", since).order("starts_at").limit(200)) : [];
+  const all = [...mine, ...pub.filter((p) => !mine.some((m) => m.id === p.id))].sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at)));
+  const city = inp({ type: "search", placeholder: "Filter by city or name", "aria-label": "Filter programs", value: "" });
+  const list = h("div", { class: "grid" });
+  const draw = () => { const t = city.value.toLowerCase().trim(); const l = all.filter((e) => !t || `${e.city || ""} ${e.title} ${e.venue || ""}`.toLowerCase().includes(t));
+    list.replaceChildren(...(l.length ? l.map((e) => { const ext = e.settings?.external, link = e.settings?.link; const mineEv = S.orgs.some((o) => o.id === e.org_id);
+      return h("div", { class: "card" }, h("span", { class: "kick", text: ext ? "Outside event" : e.kind }), h("h3", { text: e.title }), h("span", { class: "note", text: `${fmtDate(e.starts_at)} · ${fmtTime(e.starts_at)}` }), h("span", { class: "note", text: [e.venue, e.city].filter(Boolean).join(", ") }),
+        h("div", { class: "row" }, !ext && (e.visibility === "public" || e.visibility === "unlisted") ? h("a", { class: "btn primary small", href: "#/e/" + e.slug }, "RSVP") : null, mineEv && !ext ? h("a", { class: "btn ghost small", href: "#/event/" + e.id }, "Open") : null, link ? h("a", { class: "btn ghost small", href: link, target: "_blank", rel: "noopener" }, "Web page") : null,
+          S.user ? h("button", { class: "btn ghost small", onclick: () => saveItem({ title: e.title, url: link || (e.slug ? guestLink(e) : null), note: `${fmtDate(e.starts_at)} ${fmtTime(e.starts_at)} · ${[e.venue, e.city].filter(Boolean).join(", ")}`, category: "Local temples and events" }) }, "Save") : null)); })
+      : [h("p", { class: "note", text: t ? "Nothing matches." : "No coming programs yet." })])); };
+  city.oninput = draw; draw();
+  app.replaceChildren(h("div", { class: "head" }, h("h1", { text: "Festival calendar" }), h("p", { class: "sub", text: "Coming programs, public holidays, temples nearby and events around you." })),
+    h("div", { class: "stack" },
+      h("section", { class: "stack" }, h("div", { class: "spread" }, h("h2", { text: "Coming programs" }), h("div", { style: "width:min(280px,100%)" }, city)), list),
+      S.user ? addOutsideEvent() : null,
+      h("div", { class: "cols" }, templeFinder(), eventSearch()),
+      h("div", { class: "cols" }, holidayPanel(),
+        h("div", { class: "stack" },
+          h("div", { class: "panel" }, h("h2", { text: "Vaishnava calendar" }), h("p", { text: "Festival and Ekadasi dates, and break-fast times, depend on your location. Use a calendar calculated for your city:" }),
+            h("ul", {}, h("li", {}, h("a", { href: "https://www.vaisnavacalendar.info/", target: "_blank", rel: "noopener" }, "Vaisnava Calendar online"), " (choose your location)"), h("li", {}, "Your temple's printed or posted calendar"), h("li", {}, "GCal (Gaurabda Calendar) software used by ISKCON temples"))),
+          h("div", { class: "panel" }, h("h2", { text: "Fasting guide" }), h("ul", { class: "list" }, Object.entries(FASTING).map(([k, v]) => h("li", { style: "display:block" }, h("strong", { text: k }), h("p", { class: "note", text: v })))))))));
+}
 
 // ---------- my account ----------
 async function renderAccount(q) {
@@ -1403,7 +1553,10 @@ const HELP = [
   ["guest rsvp link faq question page share", "Make the program Public or Unlisted in Settings. The Plan tab then shows the guest page link with RSVP, a question helper and ways to give."],
   ["donate donation zelle venmo cash app qr bank give", "Group admins open the group's Donations tab to add Zelle, Venmo, Cash App, card links, checks or QR codes. Bank details can be members-only."],
   ["save link ai chatgpt bookmark smart", "Use Smart save from Home, or drag the Save to Festival Seva button to your bookmarks bar to save any page or selected AI answer."],
+  ["holiday public government long weekend school vacation", "The Calendar page lists public holidays and long weekends for your country. When planning a program, Check date also tells you if the day is a holiday."],
+  ["temple near nearby local find search events online ai chatgpt", "On the Calendar page, Find temples near you searches the map for Hindu temples nearby. Find events online opens web searches or any AI (ChatGPT, Claude, Perplexity, Gemini, Copilot) with your question ready; paste the answer back to save a summary."],
   ["weather date clash conflict", "When planning a program, press Check date, clashes and weather. It looks for other programs that day and shows the 16-day forecast."],
+  ["find temple near me local events search ai chatgpt summarize nearby", "Open Calendar and scroll to Find temples and events near you. Search the map for temples, open event sites, or use Ask an AI; paste the answer back and press Save summary."],
   ["calendar ekadasi fasting vaishnava", "The Calendar page lists public programs and links to a location-based Vaishnava calendar, plus a fasting guide."],
   ["garland size deity flowers", "Open your group, then Garlands, for typical sizes, how to string a garland, and your saved Deity sizes."],
   ["supplier vendor contact grocery flowers rental", "Open your group, then Suppliers, to save contacts, phone numbers and order links."],
