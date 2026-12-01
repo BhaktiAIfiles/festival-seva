@@ -136,6 +136,35 @@ const starterTeams = (ev) => {
   return Object.entries(c.vol).filter(([, v]) => v > 0).map(([k, v]) => ({ event_id: ev.id, name: k, notes: `About ${v} volunteer${v > 1 ? "s" : ""} suggested` }));
 };
 
+// ---------- RSVP helpers ----------
+const people = (r) => num(r.adults) + num(r.kids);
+function rsvpTotals(rs) {
+  const t = { going: 0, maybe: 0, no: 0, adults: 0, kids: 0, checked: 0, replies: rs.length, recent: 0 };
+  const day = Date.now() - 864e5;
+  for (const r of rs) {
+    const st = r.status || "going";
+    if (st === "going") { t.going += people(r); t.adults += num(r.adults); t.kids += num(r.kids); }
+    else if (st === "maybe") t.maybe += people(r); else t.no += people(r);
+    if (r.checked_in) t.checked += people(r);
+    if (new Date(r.created_at).getTime() > day) t.recent++;
+  }
+  return t;
+}
+const STATUS = { going: ["Going", "ok"], maybe: ["Maybe", ""], no: ["Can't come", "red"] };
+const bar = (val, max) => h("div", { style: "height:10px;border-radius:99px;background:var(--line);overflow:hidden", role: "img", "aria-label": `${val} of ${max}` }, h("div", { style: `height:100%;width:${Math.min(100, max ? val / max * 100 : 0)}%;background:var(--saf2)` }));
+function quickRsvpForm(ev, onDone) {
+  const name = inp({ required: true, placeholder: "Name", "aria-label": "Name" }), contact = inp({ placeholder: "Phone or email", "aria-label": "Contact" });
+  const adults = inp({ type: "number", min: 0, value: 1, "aria-label": "Adults", style: "width:80px" }), kids = inp({ type: "number", min: 0, value: 0, "aria-label": "Children", style: "width:80px" });
+  const st = sel([["going", "Going"], ["maybe", "Maybe"], ["no", "Can't come"]], "going", { "aria-label": "Status", style: "width:auto" });
+  const here = h("input", { type: "checkbox" });
+  return h("form", { class: "f", onsubmit: async (e) => {
+    e.preventDefault();
+    try { await run(sb.from("rsvps").insert({ event_id: ev.id, name: name.value.trim(), contact: contact.value.trim() || null, adults: Math.round(num(adults.value)), kids: Math.round(num(kids.value)), status: st.value, checked_in: here.checked, source: "organizer" }));
+      toast("RSVP added"); name.value = ""; contact.value = ""; onDone && onDone(); } catch (er) { oops(er); }
+  } }, h("div", { class: "row" }, h("div", { style: "flex:2 1 160px" }, name), h("div", { style: "flex:2 1 160px" }, contact)),
+    h("div", { class: "row" }, h("label", { class: "row", style: "font-weight:500" }, "Adults", adults), h("label", { class: "row", style: "font-weight:500" }, "Children", kids), st, h("label", { class: "check" }, here, "Here now"), h("button", { class: "btn primary small", type: "submit" }, "Add RSVP")));
+}
+
 // ---------- weather and places (Open-Meteo, free, no key) ----------
 async function geocode(q) {
   if (!q) return null;
@@ -292,6 +321,12 @@ function renderSignIn() {
       feature("Teams and seva", "Leaders, assistants, tasks and who is online or busy."),
       feature("Guests welcomed", "A guest page with RSVP, a question helper and ways to give."),
       feature("Free for simple programs", "Supporters keep it growing for $1 a month."))));
+  sb.from("events").select("title,kind,starts_at,city,venue,slug").eq("visibility", "public").gte("starts_at", new Date(Date.now() - 864e5).toISOString()).order("starts_at").limit(6).then(({ data }) => {
+    if (!data?.length) return;
+    app.append(h("section", { class: "stack", style: "margin-top:28px" }, h("h2", { text: "Coming programs" }), h("div", { class: "grid" }, data.map((e) => h("div", { class: "card" }, h("span", { class: "kick", text: e.kind }), h("h3", { text: e.title }),
+      h("span", { class: "note", text: `${fmtDate(e.starts_at)} · ${fmtTime(e.starts_at)}` }), h("span", { class: "note", text: [e.venue, e.city].filter(Boolean).join(", ") }),
+      h("a", { class: "btn primary small", href: "#/e/" + e.slug }, "RSVP"))))));
+  });
 }
 const feature = (t, d) => h("div", { class: "card" }, h("h3", { text: t }), h("p", { class: "note", text: d }));
 
@@ -302,10 +337,18 @@ async function renderHome() {
   const now = Date.now() - 864e5;
   const upcoming = evs.filter((e) => !e.archived_at).filter((e) => !e.starts_at || new Date(e.starts_at).getTime() >= now);
   const name = S.profile?.name || "";
+  const upIds = upcoming.map((e) => e.id);
+  const [rs, gq] = upIds.length ? await Promise.all([
+    run(sb.from("rsvps").select("id,event_id,name,adults,kids,status,checked_in,created_at").in("event_id", upIds).order("created_at", { ascending: false })),
+    run(sb.from("guest_questions").select("id,event_id,answer").in("event_id", upIds).is("answer", null)),
+  ]) : [[], []];
+  S.rsvpCount = {};
+  for (const e of upcoming) S.rsvpCount[e.id] = rsvpTotals(rs.filter((r) => r.event_id === e.id)).going;
   app.replaceChildren(
     h("div", { class: "head" }, h("h1", { text: `Hare Krishna${name ? ", " + name.split(" ")[0] : ""}` }), h("p", { class: "sub", text: "Your groups and coming programs." })),
     !S.orgs.length ? empty("Start with your group", "A group is your temple, centre or Bhakti Vriksha. Create one, or join with an invite code from your organizer.", h("a", { class: "btn primary", href: "#/org-new" }, "Create a group"), joinBox()) :
     h("div", { class: "stack" },
+      upcoming.length ? rsvpHome(upcoming.slice(0, 6), rs, gq) : null,
       h("section", { class: "stack" }, h("div", { class: "spread" }, h("h2", { text: "Coming up" }), S.orgs.some((o) => isLeader(o.id)) ? h("a", { class: "btn primary", href: "#/event-new/" + (S.orgs.find((o) => isLeader(o.id))).id }, "+ New program") : null),
         upcoming.length ? h("div", { class: "grid" }, upcoming.map(eventCard)) : h("p", { class: "note", text: "No programs planned yet." })),
       h("section", { class: "stack" }, h("div", { class: "spread" }, h("h2", { text: "My groups" }), h("div", { class: "row" }, h("a", { class: "btn ghost", href: "#/org-new" }, "+ New group"), joinBox())),
@@ -317,11 +360,38 @@ async function renderHome() {
         h("a", { class: "card", href: "#/calendar" }, h("h3", { text: "Festival calendar" }), h("p", { class: "note", text: "Public programs nearby and Vaishnava calendar links." })),
         S.appAdmin ? h("a", { class: "card", href: "#/inbox" }, h("h3", { text: "Feedback inbox" }), h("p", { class: "note", text: "Requests and ideas from users." })) : null)));
 }
+function rsvpHome(evs, rs, gq) {
+  const sec = h("section", { class: "stack" }, h("div", { class: "spread" }, h("h2", { text: "RSVPs and guests" }), h("span", { class: "note", text: "Updates live as guests reply" })));
+  const grid = h("div", { class: "grid", style: "grid-template-columns:repeat(auto-fill,minmax(320px,1fr))" });
+  for (const ev of evs) {
+    const list = rs.filter((r) => r.event_id === ev.id), t = rsvpTotals(list), qn = gq.filter((q) => q.event_id === ev.id).length;
+    const exp = num(ev.expected), open = ev.visibility === "public" || ev.visibility === "unlisted";
+    const addBox = h("div", { hidden: true });
+    const card = h("div", { class: "card", style: "gap:10px" },
+      h("div", { class: "spread" }, h("a", { href: `#/event/${ev.id}/guests`, style: "text-decoration:none;color:inherit" }, h("h3", { text: ev.title })), h("span", { class: "note", text: ev.starts_at ? fmtDate(ev.starts_at, { month: "short", day: "numeric" }) : "No date" })),
+      h("div", { class: "row", style: "align-items:baseline" }, h("b", { style: "font-family:Marcellus,serif;font-size:34px;font-weight:400;color:var(--blue);line-height:1", text: String(t.going) }), h("span", { class: "note", text: `going of ${exp} expected` })),
+      bar(t.going, exp),
+      h("div", { class: "row" }, h("span", { class: "badge ok", text: `${t.adults} adults · ${t.kids} children` }), t.maybe ? h("span", { class: "badge", text: `${t.maybe} maybe` }) : null, t.no ? h("span", { class: "badge red", text: `${t.no} can't come` }) : null,
+        t.recent ? h("span", { class: "badge sky", text: `${t.recent} new today` }) : null, qn ? h("a", { class: "badge red", href: `#/event/${ev.id}/guests`, text: `${qn} question${qn > 1 ? "s" : ""} waiting` }) : null),
+      list.length ? h("p", { class: "note", text: "Latest: " + list.slice(0, 3).map((r) => `${r.name}${people(r) > 1 ? " +" + (people(r) - 1) : ""}`).join(", ") }) : h("p", { class: "note", text: open ? "No replies yet. Share the guest page to collect RSVPs." : "No replies yet. Add RSVPs yourself, or make the program public or unlisted to share a guest page." }),
+      h("div", { class: "row" }, h("a", { class: "btn ghost small", href: `#/event/${ev.id}/guests` }, "Guest list"), h("button", { class: "btn ghost small", onclick: () => { addBox.hidden = !addBox.hidden; } }, "+ Add RSVP"),
+        open ? h("button", { class: "btn ghost small", onclick: () => copy(guestLink(ev)) }, "Copy link") : null,
+        open ? h("a", { class: "btn ghost small", href: wa(`Hare Krishna! You're invited: ${ev.title}, ${fmtDate(ev.starts_at)} ${fmtTime(ev.starts_at)}. Please RSVP: ${guestLink(ev)}`), target: "_blank", rel: "noopener" }, "WhatsApp") : null,
+        h("a", { class: "btn ghost small", href: `#/event/${ev.id}/guests?checkin=1` }, "Check-in")),
+      addBox);
+    addBox.append(quickRsvpForm(ev, () => render()));
+    grid.append(card);
+  }
+  sec.append(grid);
+  const ch = sb.channel("home-rsvps").on("postgres_changes", { event: "INSERT", schema: "public", table: "rsvps" }, (p) => { if (evs.some((e) => e.id === p.new.event_id)) { toast(`New RSVP: ${p.new.name}`); render(); } }).subscribe();
+  S.live.push(ch);
+  return sec;
+}
 const eventCard = (e) => {
   const org = S.orgs.find((o) => o.id === e.org_id);
   return h("a", { class: "card", href: "#/event/" + e.id }, h("span", { class: "kick", text: `${e.kind} · ${tier(num(e.expected))[0]}` }), h("h3", { text: e.title }),
     h("span", { class: "note", text: `${fmtDate(e.starts_at)}${e.starts_at ? " · " + fmtTime(e.starts_at) : ""}` }), h("span", { class: "note", text: [e.venue || e.city, org?.name].filter(Boolean).join(" · ") }),
-    h("div", { class: "row" }, h("span", { class: "badge sky", text: `${num(e.expected)} expected` }), h("span", { class: "badge", text: e.visibility })));
+    h("div", { class: "row" }, h("span", { class: "badge sky", text: `${num(e.expected)} expected` }), S.rsvpCount?.[e.id] != null ? h("span", { class: "badge ok", text: `${S.rsvpCount[e.id]} RSVP going` }) : null, h("span", { class: "badge", text: e.visibility })));
 };
 function joinBox() {
   const code = inp({ placeholder: "Invite code", "aria-label": "Invite code", style: "width:150px;text-transform:uppercase" });
@@ -605,11 +675,13 @@ const guestLink = (ev) => `${C.siteUrl || location.origin}/#/e/${ev.slug}`;
 
 async function eventPlan(ev, body, lead) {
   const c = calc(ev);
-  const [tasks, rsvps] = await Promise.all([run(sb.from("tasks").select("id,done").eq("event_id", ev.id)), run(sb.from("rsvps").select("adults,kids").eq("event_id", ev.id))]);
+  const [tasks, rsvps] = await Promise.all([run(sb.from("tasks").select("id,done").eq("event_id", ev.id)), run(sb.from("rsvps").select("adults,kids,status,checked_in,created_at").eq("event_id", ev.id))]);
   const done = tasks.filter((t) => t.done).length;
-  const rs = rsvps.reduce((a, r) => a + num(r.adults) + num(r.kids), 0);
+  const RT = rsvpTotals(rsvps), rs = RT.going;
   body.append(
-    h("div", { class: "stats" }, stat(fmtN(c.N), `expected (${c.adults} adults, ${c.kids} children)`), stat(rs, "people have RSVPed"), stat(`${done}/${tasks.length}`, "checklist done"), stat(fmtN(c.plates), `plates (incl. ${Math.round(c.buffer * 100)}% extra)`)),
+    h("div", { class: "stats" }, stat(fmtN(c.N), `expected (${c.adults} adults, ${c.kids} children)`), stat(rs, `RSVP going${RT.maybe ? ` (+${RT.maybe} maybe)` : ""}`), stat(`${done}/${tasks.length}`, "checklist done"), stat(fmtN(c.plates), `plates (incl. ${Math.round(c.buffer * 100)}% extra)`)),
+    rs > 0 ? h("div", { class: rs > c.N ? "caution" : "info" }, `RSVPs: ${RT.going} going and ${RT.maybe} maybe. `, rs > c.N ? `That's more than the ${c.N} you expected. ` : "",
+      lead ? h("button", { class: "btn ghost small", onclick: async () => { const n = Math.ceil((RT.going + RT.maybe * 0.5) * 1.2); if (!confirm(`Set expected guests to ${n}? (going + half of maybe + 20% walk-ins)`)) return; try { await run(sb.from("events").update({ expected: n }).eq("id", ev.id)); render(); } catch (e) { oops(e); } } }, "Plan from RSVPs") : null) : null,
     ev.fasting ? h("div", { class: "caution" }, h("strong", { text: "Fasting note: " }), ev.fasting) : null,
     h("div", { class: "cols" },
       h("div", { class: "panel" }, h("h2", { text: "Logistics" }),
@@ -741,12 +813,15 @@ function teamForm(ev, t, profs) {
 
 // ---------- guests ----------
 async function eventGuests(ev, body, lead) {
+  const checkinMode = parse().q.get("checkin") === "1";
   const [rsvps, qs] = await Promise.all([run(sb.from("rsvps").select("*").eq("event_id", ev.id).order("created_at", { ascending: false })), run(sb.from("guest_questions").select("*").eq("event_id", ev.id).order("created_at", { ascending: false }))]);
-  const ad = rsvps.reduce((a, r) => a + num(r.adults), 0), kd = rsvps.reduce((a, r) => a + num(r.kids), 0);
+  const T = rsvpTotals(rsvps);
   let faq = Array.isArray(ev.faq) ? [...ev.faq] : [];
   const saveFaq = async () => { try { await run(sb.from("events").update({ faq }).eq("id", ev.id)); toast("FAQ saved"); render(); } catch (e) { oops(e); } };
   body.append(
-    h("div", { class: "stats" }, stat(rsvps.length, "RSVPs"), stat(ad, "adults"), stat(kd, "children"), stat(qs.filter((q) => !q.answer).length, "questions waiting")),
+    h("div", { class: "stats" }, stat(T.going, `going (${T.adults} adults, ${T.kids} children)`), stat(T.maybe, "maybe"), stat(T.no, "can't come"), stat(`${T.checked}/${T.going}`, "checked in"), stat(qs.filter((q) => !q.answer).length, "questions waiting")),
+    h("div", { class: "panel" }, h("h2", { text: "Add an RSVP" }), h("p", { class: "note", text: "For phone calls, WhatsApp replies and walk-ins at the door." }), quickRsvpForm(ev, () => render())),
+    guestList(ev, rsvps, lead, checkinMode),
     qs.length ? h("div", { class: "panel" }, h("h2", { text: "Guest questions" }), h("p", { class: "note", text: "The guest helper sends you anything it can't answer from the FAQ." }),
       h("ul", { class: "list" }, qs.map((q) => {
         const a = inp({ value: q.answer || "", placeholder: "Your answer", "aria-label": "Answer" });
@@ -758,8 +833,35 @@ async function eventGuests(ev, body, lead) {
     h("div", { class: "panel" }, h("h2", { text: "FAQ for the guest helper" }), h("p", { class: "note", text: "The helper answers guests from these answers and the program details only." }),
       faq.length ? h("ul", { class: "list" }, faq.map((f, i) => h("li", {}, h("div", { class: "grow" }, h("strong", { text: f.q }), h("span", { style: "display:block", text: f.a })), lead ? h("button", { class: "btn ghost small", onclick: () => { faq.splice(i, 1); saveFaq(); } }, "Remove") : null))) : h("p", { class: "note", text: "No FAQ answers yet." }),
       lead ? (() => { const fq = inp({ placeholder: "Is there parking?" }), fa = inp({ placeholder: "Yes, free parking behind the temple." }); return h("form", { class: "f", onsubmit: (e) => { e.preventDefault(); if (!fq.value.trim() || !fa.value.trim()) return; faq.push({ q: fq.value.trim(), a: fa.value.trim() }); saveFaq(); } }, h("div", { class: "two" }, field("Question", fq), field("Answer", fa)), h("button", { class: "btn ghost", type: "submit" }, "Add to FAQ")); })() : null),
-    h("div", { class: "panel" }, h("div", { class: "spread" }, h("h2", { text: "RSVPs" }), rsvps.length ? h("button", { class: "btn ghost small", onclick: () => copy("Name,Contact,Adults,Children,Note\n" + rsvps.map((r) => [r.name, r.contact, r.adults, r.kids, r.note].map((x) => `"${String(x ?? "").replace(/"/g, '""')}"`).join(",")).join("\n")) }, "Copy as spreadsheet") : null),
-      rsvps.length ? h("table", {}, h("thead", {}, h("tr", {}, ["Name", "Contact", "Adults", "Children", "Note"].map((x) => h("th", { text: x })))), h("tbody", {}, rsvps.map((r) => h("tr", {}, h("td", { text: r.name }), h("td", { text: r.contact || "" }), h("td", { text: r.adults }), h("td", { text: r.kids }), h("td", { text: r.note || "" }))))) : h("p", { class: "note", text: "No RSVPs yet." })));
+    null);
+  const ch = sb.channel("guests-" + ev.id).on("postgres_changes", { event: "INSERT", schema: "public", table: "rsvps", filter: `event_id=eq.${ev.id}` }, (p) => { toast(`New RSVP: ${p.new.name}`); render(); }).subscribe();
+  S.live.push(ch);
+}
+function guestList(ev, rsvps, lead, checkinMode) {
+  let filter = checkinMode ? "going" : "all";
+  const q = inp({ type: "search", placeholder: "Find a guest", "aria-label": "Find a guest" });
+  const chips = h("div", { class: "chips" }), table = h("div");
+  const csv = () => "Name,Contact,Status,Adults,Children,Checked in,Added by,Note,Date\n" + rsvps.map((r) => [r.name, r.contact, STATUS[r.status || "going"][0], r.adults, r.kids, r.checked_in ? "yes" : "", r.source, r.note, fmtDate(r.created_at)].map((x) => `"${String(x ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
+  const draw = () => {
+    chips.replaceChildren(...[["all", "All"], ["going", "Going"], ["maybe", "Maybe"], ["no", "Can't come"], ["in", "Checked in"], ["out", "Not here yet"]].map(([k, l]) => h("button", { class: "chip", "aria-pressed": filter === k ? "true" : "false", onclick: () => { filter = k; draw(); } }, l)));
+    const t = q.value.toLowerCase();
+    const l = rsvps.filter((r) => { const st = r.status || "going"; return (filter === "all" || filter === st || (filter === "in" && r.checked_in) || (filter === "out" && st === "going" && !r.checked_in)) && (!t || `${r.name} ${r.contact || ""}`.toLowerCase().includes(t)); });
+    table.replaceChildren(l.length ? h("ul", { class: "list" }, l.map((r) => {
+      const cb = h("input", { type: "checkbox", checked: r.checked_in || null, "aria-label": "Checked in: " + r.name, style: "width:26px;height:26px;accent-color:#3f6a3a" });
+      cb.onchange = async () => { try { await run(sb.from("rsvps").update({ checked_in: cb.checked }).eq("id", r.id)); r.checked_in = cb.checked; toast(cb.checked ? `${r.name} checked in` : "Check-in removed"); } catch (e) { oops(e); cb.checked = !cb.checked; } };
+      const st = sel([["going", "Going"], ["maybe", "Maybe"], ["no", "Can't come"]], r.status || "going", { "aria-label": "Status for " + r.name, style: "width:auto;min-height:38px" });
+      st.onchange = async () => { try { await run(sb.from("rsvps").update({ status: st.value }).eq("id", r.id)); r.status = st.value; } catch (e) { oops(e); } };
+      return h("li", {}, cb, h("div", { class: "grow" }, h("strong", { text: r.name }), h("span", { class: "note", style: "display:block", text: [`${num(r.adults)} adult${num(r.adults) === 1 ? "" : "s"}${num(r.kids) ? `, ${r.kids} child${num(r.kids) === 1 ? "" : "ren"}` : ""}`, r.contact, r.note, r.source === "organizer" ? "added by organizer" : null].filter(Boolean).join(" · ") })),
+        checkinMode ? null : st,
+        r.contact && /^[+\d][\d\s()-]{6,}$/.test(r.contact) ? h("a", { class: "btn ghost small", href: "https://wa.me/" + r.contact.replace(/\D/g, ""), target: "_blank", rel: "noopener", "aria-label": "WhatsApp " + r.name }, "WhatsApp") : null,
+        lead && !checkinMode ? h("button", { class: "btn ghost small", "aria-label": "Remove " + r.name, onclick: async () => { if (!confirm(`Remove ${r.name}'s RSVP?`)) return; try { await run(sb.from("rsvps").delete().eq("id", r.id)); render(); } catch (e) { oops(e); } } }, "×") : null);
+    })) : h("p", { class: "note", text: rsvps.length ? "No guests match." : "No RSVPs yet." }));
+  };
+  q.oninput = draw; draw();
+  return h("div", { class: "panel" }, h("div", { class: "spread" }, h("h2", { text: checkinMode ? "Check-in at the door" : "Guest list" }),
+    h("div", { class: "row" }, checkinMode ? h("a", { class: "btn ghost small", href: `#/event/${ev.id}/guests` }, "Full guest list") : h("a", { class: "btn ghost small", href: `#/event/${ev.id}/guests?checkin=1` }, "Door check-in mode"),
+      rsvps.length ? h("button", { class: "btn ghost small", onclick: () => copy(csv()) }, "Copy as spreadsheet") : null, h("button", { class: "btn ghost small", onclick: () => print() }, "Print"))),
+    h("div", { style: "width:min(320px,100%)" }, q), chips, table);
 }
 
 // ---------- public guest page ----------
@@ -790,6 +892,10 @@ async function renderGuest(slug) {
   const [orgRow] = await run(sb.rpc("org_public", { o: ev.org_id }));
   const give = await run(sb.from("donation_methods").select("*").eq("org_id", ev.org_id).eq("members_only", false));
   const where = [ev.venue, ev.address, ev.city].filter(Boolean).join(", ");
+  let rstatus = "going";
+  const stBox = h("div", { class: "chips", role: "radiogroup", "aria-label": "Will you come?" });
+  const drawSt = () => stBox.replaceChildren(...[["going", "Yes, I'll come"], ["maybe", "Maybe"], ["no", "Can't come"]].map(([k, l]) => h("button", { type: "button", class: "chip", role: "radio", "aria-checked": String(rstatus === k), "aria-pressed": String(rstatus === k), onclick: () => { rstatus = k; drawSt(); } }, l)));
+  drawSt();
   const name = inp({ required: true, autocomplete: "name" }), contact = inp({ placeholder: "Email or phone (optional)" }), adults = inp({ type: "number", min: 0, value: 1 }), kids = inp({ type: "number", min: 0, value: 0 }), note = inp({ placeholder: "Anything we should know?" });
   const rsvpOut = h("div");
   const chat = h("div", { class: "msgs", style: "max-height:320px;padding:0" }, h("div", { class: "m", text: "Hare Krishna! Ask me anything about this program: time, place, parking, prasadam, fasting." }));
@@ -807,9 +913,9 @@ async function renderGuest(slug) {
         ev.fasting ? h("div", { class: "caution" }, h("strong", { text: "Fasting: " }), ev.fasting) : null,
         h("form", { id: "rsvp", class: "panel f", onsubmit: async (e) => {
           e.preventDefault();
-          try { await run(sb.from("rsvps").insert({ event_id: ev.id, name: name.value.trim(), contact: contact.value.trim() || null, adults: Math.round(num(adults.value)), kids: Math.round(num(kids.value)), note: note.value.trim() || null }));
-            e.target.replaceChildren(h("h2", { text: "Thank you!" }), h("p", { text: "Your RSVP is in. We look forward to seeing you." })); } catch (er) { oops(er); }
-        } }, h("h2", { text: "RSVP" }), field("Your name", name), field("Contact", contact), h("div", { class: "two" }, field("Adults", adults), field("Children", kids)), field("Note", note), h("button", { class: "btn primary", type: "submit" }, "Send RSVP"), rsvpOut)),
+          try { await run(sb.from("rsvps").insert({ event_id: ev.id, name: name.value.trim(), contact: contact.value.trim() || null, adults: Math.round(num(adults.value)), kids: Math.round(num(kids.value)), note: note.value.trim() || null, status: rstatus }));
+            e.target.replaceChildren(h("h2", { text: "Thank you!" }), h("p", { text: rstatus === "no" ? "Thank you for letting us know. We hope to see you next time." : "Your RSVP is in. We look forward to seeing you." }), ev.starts_at && rstatus !== "no" ? h("a", { class: "btn ghost", href: icsFor(ev), download: "festival.ics" }, "Add to my calendar") : null); } catch (er) { oops(er); }
+        } }, h("h2", { text: "RSVP" }), stBox, field("Your name", name), field("Contact", contact), h("div", { class: "two" }, field("Adults", adults), field("Children", kids)), field("Note", note), h("button", { class: "btn primary", type: "submit" }, "Send RSVP"), rsvpOut)),
       h("div", { class: "stack" },
         h("div", { class: "panel" }, h("h2", { text: "Questions?" }), chat,
           h("form", { class: "f", onsubmit: async (e) => {
@@ -1113,7 +1219,7 @@ async function buildBundle(ev, withGuests) {
     run(sb.from("tasks").select("area,title,due,done,sort,team_id").eq("event_id", ev.id)),
     run(sb.from("teams").select("id,name,leader_name,assistants,contact,notes").eq("event_id", ev.id)),
     run(sb.from("menu_items").select("plates, recipes(id,title,category,serves,ingredients,steps,vegan,vegan_note,tips,source,festivals,story)").eq("event_id", ev.id)),
-    run(sb.from("rsvps").select("name,contact,adults,kids,note,created_at").eq("event_id", ev.id)),
+    run(sb.from("rsvps").select("name,contact,adults,kids,note,status,checked_in,created_at").eq("event_id", ev.id)),
     run(sb.from("guest_questions").select("question,answer,created_at").eq("event_id", ev.id)),
     run(sb.from("messages").select("user_name,body,created_at").eq("event_id", ev.id).order("created_at")),
     run(sb.from("saves").select("url,title,note,category,share_with,created_at").eq("event_id", ev.id)),
@@ -1127,8 +1233,8 @@ async function buildBundle(ev, withGuests) {
     teams: teams.map(({ id, ...t }) => t),
     tasks: tasks.map(({ team_id, ...t }) => ({ ...t, team: teamName[team_id] || null })),
     menu: menu.filter((m) => m.recipes).map((m) => ({ plates: m.plates, recipe: m.recipes })),
-    rsvp_totals: { count: rsvps.length, adults: rsvps.reduce((a, r) => a + num(r.adults), 0), kids: rsvps.reduce((a, r) => a + num(r.kids), 0) },
-    rsvps: withGuests ? rsvps : rsvps.map((r) => ({ adults: r.adults, kids: r.kids, created_at: r.created_at })),
+    rsvp_totals: { count: rsvps.length, ...rsvpTotals(rsvps) },
+    rsvps: withGuests ? rsvps : rsvps.map((r) => ({ adults: r.adults, kids: r.kids, status: r.status, checked_in: r.checked_in, created_at: r.created_at })),
     guest_questions: gq, chat: msgs, saved: saves,
   };
 }
@@ -1224,6 +1330,7 @@ const HELP = [
   ["team leader assistant volunteer seva assign", "On the program's Teams tab, add teams, choose a leader and list assistants. Assign checklist tasks to a team."],
   ["online busy status presence hide", "Use the status menu at the top: Online, Busy (you say how many minutes until you reply), Away, or Hide my status."],
   ["chat message whatsapp log summary", "Each group and program has a chat that keeps a log. Use Summarize and suggest tasks to spot questions and to-dos, and Share on WhatsApp to send a summary."],
+  ["rsvp check in door walk-in attendance maybe going", "Home shows RSVPs for each coming program. Use + Add RSVP for phone or walk-in guests, and Check-in at the door to tick people off as they arrive. Guests can answer Yes, Maybe or Can't come."],
   ["guest rsvp link faq question page share", "Make the program Public or Unlisted in Settings. The Plan tab then shows the guest page link with RSVP, a question helper and ways to give."],
   ["donate donation zelle venmo cash app qr bank give", "Group admins open the group's Donations tab to add Zelle, Venmo, Cash App, card links, checks or QR codes. Bank details can be members-only."],
   ["save link ai chatgpt bookmark smart", "Use Smart save from Home, or drag the Save to Festival Seva button to your bookmarks bar to save any page or selected AI answer."],
