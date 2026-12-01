@@ -1396,14 +1396,22 @@ async function renderAccount(q) {
 // ---------- plans and support ----------
 function renderSupport() {
   const plan = S.profile?.plan || "free";
-  const buy = (url, label) => url ? h("a", { class: "btn primary", href: url + (S.user ? (url.includes("?") ? "&" : "?") + "client_reference_id=" + S.user.id + (S.user.email ? "&prefilled_email=" + encodeURIComponent(S.user.email) : "") : ""), target: "_blank", rel: "noopener" }, label) : h("span", { class: "note", text: "Online payment opens soon." });
+  const thanks = parse().q.get("thanks") === "1";
+  const buy = (url, label, primary) => url ? h("a", { class: "btn " + (primary ? "primary" : "ghost"), style: "width:100%", href: url + "?" + (S.user ? "client_reference_id=" + S.user.id + (S.user.email ? "&prefilled_email=" + encodeURIComponent(S.user.email) : "") : ""), target: "_blank", rel: "noopener" }, label) : h("span", { class: "note", text: "Online payment opens soon." });
+  const perks = ["Everything in Free", "Supports development of new features", "Early access to AI helpers and the WhatsApp bridge"];
+  const tier = (name, price, sub, url, label, hl, extra) => h("div", { class: "plan" + (hl ? " hl" : "") }, h("h2", { text: name }), h("div", { class: "price", text: price }), h("p", { class: "note", text: sub }), h("ul", {}, [...perks, ...(extra || [])].map((x) => h("li", { text: x }))), plan === "supporter" ? null : buy(url, label, hl));
   app.replaceChildren(h("div", { class: "head" }, h("h1", { text: "Plans and support" }), h("p", { class: "sub", text: "Simple programs are free. Supporters keep Festival Seva growing." })),
+    thanks ? h("div", { class: "info", style: "margin-bottom:16px" }, h("strong", { text: "Thank you for supporting Festival Seva! " }), "Your payment went through. Your Supporter badge will be switched on shortly; if it isn't within a day, write to ", h("a", { href: "mailto:" + (C.developerEmail || ""), text: C.developerEmail || "us" }), ".") : null,
+    plan === "supporter" ? h("p", { class: "info", text: "You're a Supporter. Thank you!" }) : null,
     h("div", { class: "cols3" },
-      h("div", { class: "plan" + (plan === "free" ? " hl" : "") }, h("h2", { text: "Free" }), h("div", { class: "price", text: "$0" }), h("ul", {}, ["Groups, programs and checklists", "Prasadam calculator, menus and shopping lists", "Recipe library", "Guest page with RSVP and questions", "Group and program chat"].map((x) => h("li", { text: x }))), plan === "free" ? h("span", { class: "badge", text: "Your plan" }) : null),
-      h("div", { class: "plan hl" }, h("h2", { text: "Supporter" }), h("div", { class: "price", text: "$1/month" }), h("p", { class: "note", text: "or $12 a year" }), h("ul", {}, ["Everything in Free", "Supports development of new features", "Early access to AI helpers and the WhatsApp bridge"].map((x) => h("li", { text: x }))),
-        plan === "supporter" ? h("span", { class: "badge ok", text: "Thank you for supporting!" }) : h("div", { class: "row" }, buy(C.stripeMonthly, "$1 a month"), buy(C.stripeYearly, "$12 a year")), h("p", { class: "note", text: "Secure payment by Stripe. Cancel any time." })),
-      h("div", { class: "plan" }, h("h2", { text: "Large events" }), h("div", { class: "price", text: "Let's talk" }), h("ul", {}, ["Ratha Yatras and festivals of thousands", "Custom setup, training and features", "Multiple temples and regions"].map((x) => h("li", { text: x }))),
-        h("a", { class: "btn ghost", href: "mailto:" + (C.developerEmail || "") + "?subject=" + encodeURIComponent("Festival Seva for a large event") }, "Contact the developer"))));
+      h("div", { class: "plan" + (plan === "free" ? " hl" : "") }, h("h2", { text: "Free" }), h("div", { class: "price", text: "$0" }), h("p", { class: "note", text: "For every group" }), h("ul", {}, ["Groups, programs and checklists", "Prasadam calculator, menus and shopping lists", "Recipe library", "Guest page with RSVP, questions and check-in", "Group and program chat", "Calendar, holidays and temple finder"].map((x) => h("li", { text: x }))), plan === "free" ? h("span", { class: "badge", text: "Your plan" }) : null),
+      tier("Monthly", "$1.99", "per month, cancel any time", C.stripeMonthly, "Support monthly"),
+      tier("Yearly", "$16.99", "per year (save 29%)", C.stripeYearly, "Support yearly", true),
+      tier("3 years", "$24.99", "one payment for 3 years", C.stripe3Year, "Get 3 years"),
+      tier("Lifetime", "$99", "one payment, forever", C.stripeLifetime, "Get lifetime", false, ["Founding supporter badge"]),
+      h("div", { class: "plan" }, h("h2", { text: "Large events" }), h("div", { class: "price", text: "Let's talk" }), h("p", { class: "note", text: "Custom setup and support" }), h("ul", {}, ["Ratha Yatras and festivals of thousands", "Custom setup, training and features", "Multiple temples and regions"].map((x) => h("li", { text: x }))),
+        h("a", { class: "btn ghost", href: "mailto:" + (C.developerEmail || "") + "?subject=" + encodeURIComponent("Festival Seva for a large event") }, "Contact the developer"))),
+    h("p", { class: "note", style: "margin-top:14px", text: "Secure payment by Stripe. Sales tax is added where it applies. Monthly and yearly plans renew automatically and can be cancelled any time; 3-year and lifetime are single payments that don't renew." }));
 }
 
 
