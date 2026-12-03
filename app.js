@@ -300,13 +300,31 @@ function renderSetup() {
   app.replaceChildren(h("div", { class: "head" }, h("h1", { text: "Festival Seva is almost ready" }), h("p", { class: "note", text: "The database connection is not set yet. Add the Supabase project URL and anon key to config.js, then reload." })));
 }
 
+// Google's own sign-in button: the Google screen shows festival.launchfield.app, not the database address.
+let gisLoading = null;
+const loadGis = () => gisLoading ||= new Promise((res, rej) => { const sc = document.createElement("script"); sc.src = "https://accounts.google.com/gsi/client"; sc.async = true; sc.onload = res; sc.onerror = rej; document.head.append(sc); });
+const sha256hex = async (t) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)))].map((x) => x.toString(16).padStart(2, "0")).join("");
+function googleButton(text, fallback) {
+  const box = h("div", { style: "display:flex;justify-content:center;min-height:44px" });
+  (async () => {
+    try {
+      await loadGis();
+      const raw = crypto.randomUUID() + crypto.randomUUID();
+      const hashed = await sha256hex(raw);
+      window.google.accounts.id.initialize({ client_id: C.googleClientId, nonce: hashed, ux_mode: "popup", itp_support: true, use_fedcm_for_button: true,
+        callback: async (r) => { try { await run(sb.auth.signInWithIdToken({ provider: "google", token: r.credential, nonce: raw })); toast("Signed in with Google"); } catch (e) { oops(e); } } });
+      window.google.accounts.id.renderButton(box, { theme: "outline", size: "large", shape: "pill", text, logo_alignment: "left", width: Math.min(340, Math.max(220, box.clientWidth || 300)) });
+    } catch { box.replaceChildren(fallback()); }
+  })();
+  return box;
+}
 const PROVIDERS = { google: "Continue with Google", github: "Continue with GitHub", azure: "Continue with Microsoft", apple: "Continue with Apple", facebook: "Continue with Facebook" };
 function renderSignIn(startMode) {
   const pending = localStorage.getItem("fs_invite");
   let mode = startMode || (parse().parts[0] === "signup" ? "create" : "signin");
   const back = location.origin + "/" + (location.hash.startsWith("#/signup") || location.hash.startsWith("#/signin") ? "#/" : location.hash);
   const card = h("div", { class: "panel" });
-  const oauthButtons = (verb) => (C.providers || []).filter((p) => PROVIDERS[p]).map((p) => h("button", { type: "button", class: "btn ghost", style: "width:100%", onclick: async () => {
+  const oauthButtons = (verb) => (C.providers || []).filter((p) => PROVIDERS[p]).map((p) => p === "google" && C.googleClientId ? googleButton(verb === "Sign up" ? "signup_with" : "continue_with", () => h("button", { type: "button", class: "btn ghost", style: "width:100%", onclick: async () => { try { await run(sb.auth.signInWithOAuth({ provider: p, options: { redirectTo: back } })); } catch (e) { oops(e); } } }, PROVIDERS[p].replace("Continue", verb))) : h("button", { type: "button", class: "btn ghost", style: "width:100%", onclick: async () => {
     try { await run(sb.auth.signInWithOAuth({ provider: p, options: { redirectTo: back } })); } catch (e) { oops(e); }
   } }, PROVIDERS[p].replace("Continue", verb)));
   const draw = () => {

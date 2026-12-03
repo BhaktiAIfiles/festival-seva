@@ -9,6 +9,7 @@ window.FS_CONFIG = {
   stripeLifetime: "https://buy.stripe.com/eVq8wR6T525ufNUgVX6Vq0g",  // $99 lifetime (one payment)
   // Sign-in choices shown on the sign-in page. Each must also be turned on in Supabase > Authentication > Sign In / Providers.
   providers: ["google"],   // add "github", "azure" (Microsoft), "apple", "facebook" once enabled
+  googleClientId: "591507276124-crogmeb1g7953gbn6dnbal6u488g6jjf.apps.googleusercontent.com", // public ID, not a secret
   developerEmail: "festival@launchfield.app",
   siteUrl: "https://festival.launchfield.app"
 };
