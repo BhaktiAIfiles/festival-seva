@@ -3,7 +3,20 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 
 const C = window.FS_CONFIG || {};
 const configured = !!(C.supabaseUrl && C.supabaseAnonKey);
-const sb = configured ? createClient(C.supabaseUrl, C.supabaseAnonKey) : null;
+const sb = configured ? createClient(C.supabaseUrl, C.supabaseAnonKey, { auth: { flowType: "pkce", detectSessionInUrl: true, persistSession: true, autoRefreshToken: true } }) : null;
+// Remember where to return after an emailed link or Google redirect, without putting anything in the link itself.
+const AUTH_BACK = () => location.origin + "/";
+const rememberReturn = (hash) => { try { localStorage.setItem("fs_return", hash || location.hash || "#/"); } catch {} };
+// Never leave sign-in codes or keys in the address bar, where they could be copied or shared.
+function scrubAuthFromUrl() {
+  const q = new URLSearchParams(location.search), hasQ = ["code", "error", "error_description", "token_hash", "type"].some((k) => q.has(k));
+  const hasHash = /access_token=|refresh_token=|provider_token=|error_description=/.test(location.hash);
+  if (!hasQ && !hasHash) return;
+  ["code", "error", "error_code", "error_description", "token_hash", "type"].forEach((k) => q.delete(k));
+  let ret = "#/"; try { ret = localStorage.getItem("fs_return") || "#/"; localStorage.removeItem("fs_return"); } catch {}
+  const qs = q.toString();
+  history.replaceState(null, "", location.pathname + (qs ? "?" + qs : "") + (hasHash ? ret : (location.hash || ret)));
+}
 const app = document.getElementById("app");
 const S = { user: null, profile: null, orgs: [], appAdmin: false, live: [] };
 
@@ -323,7 +336,8 @@ const PROVIDERS = { google: "Continue with Google", github: "Continue with GitHu
 function renderSignIn(startMode) {
   const pending = localStorage.getItem("fs_invite");
   let mode = startMode || (parse().parts[0] === "signup" ? "create" : "signin");
-  const back = location.origin + "/" + (location.hash.startsWith("#/signup") || location.hash.startsWith("#/signin") ? "#/" : location.hash);
+  const back = AUTH_BACK();
+  rememberReturn(location.hash.startsWith("#/signup") || location.hash.startsWith("#/signin") ? "#/" : location.hash);
   const card = h("div", { class: "panel" });
   const oauthButtons = (verb) => (C.providers || []).filter((p) => PROVIDERS[p]).map((p) => p === "google" && C.googleClientId ? googleButton(verb === "Sign up" ? "signup_with" : "continue_with", () => h("button", { type: "button", class: "btn ghost", style: "width:100%", onclick: async () => { try { await run(sb.auth.signInWithOAuth({ provider: p, options: { redirectTo: back } })); } catch (e) { oops(e); } } }, PROVIDERS[p].replace("Continue", verb))) : h("button", { type: "button", class: "btn ghost", style: "width:100%", onclick: async () => {
     try { await run(sb.auth.signInWithOAuth({ provider: p, options: { redirectTo: back } })); } catch (e) { oops(e); }
@@ -368,7 +382,7 @@ function renderSignIn(startMode) {
         } }, field("Email", email), field("Password", pw, "Leave empty to get a sign-in link by email instead"), btn,
           h("button", { type: "button", class: "btn ghost small", onclick: async () => {
             if (!email.value.trim()) { toast("Type your email first"); return; }
-            try { await run(sb.auth.resetPasswordForEmail(email.value.trim(), { redirectTo: location.origin + "/#/account?reset=1" })); out.replaceChildren(h("p", { class: "info", text: "If that email has an account, a reset link is on its way." })); } catch (er) { oops(er); }
+            try { rememberReturn("#/account?reset=1"); await run(sb.auth.resetPasswordForEmail(email.value.trim(), { redirectTo: AUTH_BACK() })); out.replaceChildren(h("p", { class: "info", text: "If that email has an account, a reset link is on its way." })); } catch (er) { oops(er); }
           } }, "Forgot password"), out));
     }
   };
@@ -1408,12 +1422,14 @@ async function renderAccount(q) {
           h("ul", { class: "list" },
             h("li", {}, h("span", { class: "grow", text: "Email " + (user?.email || "") }), h("span", { class: "badge ok", text: "On" })),
             ...(C.providers || []).filter((p) => PROVIDERS[p]).map((p) => h("li", {}, h("span", { class: "grow", text: PROVIDERS[p].replace("Continue with ", "") }),
-              has(p) ? h("span", { class: "badge ok", text: "Connected" }) : h("button", { class: "btn ghost small", onclick: async () => { try { await run(sb.auth.linkIdentity({ provider: p, options: { redirectTo: location.origin + "/#/account" } })); } catch (er) { oops(er); } } }, "Connect")))),
+              has(p) ? h("span", { class: "badge ok", text: "Connected" }) : h("button", { class: "btn ghost small", onclick: async () => { try { rememberReturn("#/account"); await run(sb.auth.linkIdentity({ provider: p, options: { redirectTo: AUTH_BACK() } })); } catch (er) { oops(er); } } }, "Connect")))),
           h("p", { class: "note", text: "Signing in with Google using the same email always opens this same account." })),
         h("form", { class: "panel f", onsubmit: async (e) => { e.preventDefault(); if (pw.value.length < 8) { toast("At least 8 characters"); return; } if (pw.value !== pw2.value) { toast("The passwords don't match"); return; } try { await run(sb.auth.updateUser({ password: pw.value })); pw.value = pw2.value = ""; toast("Password saved"); if (reset) go("#/"); } catch (er) { oops(er); } } },
           h("h2", { text: reset ? "Set a new password" : "Password" }), h("p", { class: "note", text: "Optional. You can always sign in with an email link or Google instead." }), h("div", { class: "two" }, field("New password", pw), field("Again", pw2)), h("button", { class: "btn ghost", type: "submit" }, "Save password")),
         h("div", { class: "panel" }, h("h2", { text: "Plan" }), h("p", {}, (S.profile?.plan || "free") === "supporter" ? "Supporter. Thank you!" : "Free"), h("a", { class: "btn ghost small", href: "#/support" }, "Plans and support"),
-          h("button", { class: "btn ghost small", onclick: async () => { await sb.auth.signOut(); go("#/"); } }, "Sign out")))));
+          h("button", { class: "btn ghost small", onclick: async () => { await sb.auth.signOut(); go("#/"); } }, "Sign out")),
+        h("div", { class: "panel" }, h("h2", { text: "Security" }), h("p", { class: "note", text: "Signs you out on every phone, computer and browser, including any you don't recognize. You'll need to sign in again here too." }),
+          h("button", { class: "btn ghost danger", onclick: async () => { if (!confirm("Sign out of Festival Seva on all devices?")) return; try { await run(sb.auth.signOut({ scope: "global" })); toast("Signed out everywhere"); go("#/"); } catch (e) { oops(e); } } }, "Sign out of all devices")))));
 }
 
 // ---------- plans and support ----------
@@ -1638,9 +1654,10 @@ window.addEventListener("hashchange", () => { render(); if (S.user) drawWho(); }
 let lastUid = null;
 if (sb) sb.auth.onAuthStateChange((evt, session) => {
   if (evt === "PASSWORD_RECOVERY") { setTimeout(() => go("#/account?reset=1"), 0); }
+  setTimeout(scrubAuthFromUrl, 0);
   const uid = session?.user?.id || null;
   if (uid === lastUid) return;
   lastUid = uid;
   setTimeout(async () => { await loadMe(); drawWho(); render(); }, 0); // never await Supabase calls inside this callback
 });
-(async () => { try { await loadMe(); lastUid = S.user?.id || null; } catch (e) { console.error(e); } drawWho(); render(); })();
+(async () => { try { if (sb) await sb.auth.getSession(); scrubAuthFromUrl(); await loadMe(); lastUid = S.user?.id || null; } catch (e) { console.error(e); } drawWho(); render(); })();
