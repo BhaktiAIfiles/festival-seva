@@ -3,7 +3,23 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 
 const C = window.FS_CONFIG || {};
 const configured = !!(C.supabaseUrl && C.supabaseAnonKey);
-const sb = configured ? createClient(C.supabaseUrl, C.supabaseAnonKey, { auth: { flowType: "pkce", detectSessionInUrl: true, persistSession: true, autoRefreshToken: true } }) : null;
+const remembering = () => { try { return localStorage.getItem("fs_remember") !== "0"; } catch { return true; } };
+const authStorage = {
+  getItem: (k) => { try { return localStorage.getItem(k) ?? sessionStorage.getItem(k); } catch { return null; } },
+  setItem: (k, v) => { try { const keep = remembering(); (keep ? localStorage : sessionStorage).setItem(k, v); (keep ? sessionStorage : localStorage).removeItem(k); } catch {} },
+  removeItem: (k) => { try { localStorage.removeItem(k); sessionStorage.removeItem(k); } catch {} },
+};
+const sb = configured ? createClient(C.supabaseUrl, C.supabaseAnonKey, { auth: { flowType: "pkce", detectSessionInUrl: true, persistSession: true, autoRefreshToken: true, storage: authStorage } }) : null;
+// Profiles used on this device, so people choose who signs in instead of being signed in automatically.
+const getProfiles = () => { try { return JSON.parse(localStorage.getItem("fs_profiles") || "[]"); } catch { return []; } };
+const setProfiles = (l) => { try { localStorage.setItem("fs_profiles", JSON.stringify(l.slice(0, 6))); } catch {} };
+function rememberProfile(user, profile) {
+  if (!user || !remembering()) return;
+  const m = user.app_metadata?.provider || (user.identities?.[0]?.provider) || "email";
+  const p = { id: user.id, email: user.email, name: profile?.name || user.user_metadata?.full_name || user.email, avatar: user.user_metadata?.avatar_url || null, method: m === "google" ? "google" : "email" };
+  setProfiles([p, ...getProfiles().filter((x) => x.id !== user.id)]);
+}
+const gisOff = () => { try { window.google?.accounts?.id?.disableAutoSelect(); } catch {} };
 // Remember where to return after an emailed link or Google redirect, without putting anything in the link itself.
 const AUTH_BACK = () => location.origin + "/";
 const rememberReturn = (hash) => { try { localStorage.setItem("fs_return", hash || location.hash || "#/"); } catch {} };
@@ -224,6 +240,7 @@ async function loadMe() {
     sb.from("app_admins").select("user_id").eq("user_id", S.user.id).maybeSingle(),
   ]);
   S.profile = prof.data || { id: S.user.id, name: S.user.email, status: "online", plan: "free" };
+  rememberProfile(S.user, S.profile);
   S.orgs = (mem.data || []).filter((m) => m.orgs).map((m) => ({ ...m.orgs, role: m.role }));
   S.appAdmin = !!adm.data;
 }
@@ -258,7 +275,7 @@ function drawWho() {
     g.onchange = () => { if (g.value) go("#/org/" + g.value); };
     who.append(g);
   }
-  who.append(h("a", { href: "#/account", style: "color:#fffdf8;font-weight:600;text-decoration:none", title: "My account" }, (S.profile?.name || "Account").split(" ")[0]), h("span", { class: "dot " + cls, title: "My status" }), s, h("button", { class: "btn small ghost on-blue", onclick: async () => { await sb.auth.signOut(); S.user = null; drawWho(); go("#/"); } }, "Sign out"));
+  who.append(h("a", { href: "#/account", style: "color:#fffdf8;font-weight:600;text-decoration:none", title: "My account" }, (S.profile?.name || "Account").split(" ")[0]), h("span", { class: "dot " + cls, title: "My status" }), s, h("button", { class: "btn small ghost on-blue", onclick: async () => { gisOff(); await sb.auth.signOut(); S.user = null; drawWho(); go("#/signin"); } }, "Sign out"));
 }
 setInterval(() => { if (S.user && sb) sb.from("profiles").update({ last_seen: new Date().toISOString() }).eq("id", S.user.id).then(() => {}); }, 120e3);
 
@@ -318,19 +335,27 @@ function renderSetup() {
 let gisLoading = null;
 const loadGis = () => gisLoading ||= new Promise((res, rej) => { const sc = document.createElement("script"); sc.src = "https://accounts.google.com/gsi/client"; sc.async = true; sc.onload = res; sc.onerror = rej; document.head.append(sc); });
 const sha256hex = async (t) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)))].map((x) => x.toString(16).padStart(2, "0")).join("");
+// One Google setup per page; every Google button on the page shares it (and its one-time nonce).
+let gisState = null;
+async function gisInit(hint) {
+  await loadGis();
+  if (!gisState) { const raw = crypto.randomUUID() + crypto.randomUUID(); gisState = { raw, hashed: await sha256hex(raw) }; }
+  window.google.accounts.id.initialize({ client_id: C.googleClientId, nonce: gisState.hashed, ux_mode: "popup", itp_support: true, auto_select: false, cancel_on_tap_outside: true, use_fedcm_for_button: false, use_fedcm_for_prompt: true, ...(hint ? { login_hint: hint } : {}),
+    callback: async (r) => { const raw = gisState.raw; gisState = null; try { await run(sb.auth.signInWithIdToken({ provider: "google", token: r.credential, nonce: raw })); toast("Signed in with Google"); } catch (e) { oops(e); } } });
+  gisOff();
+}
 function googleButton(text, fallback) {
   const box = h("div", { style: "display:flex;justify-content:center;min-height:44px" });
   (async () => {
-    try {
-      await loadGis();
-      const raw = crypto.randomUUID() + crypto.randomUUID();
-      const hashed = await sha256hex(raw);
-      window.google.accounts.id.initialize({ client_id: C.googleClientId, nonce: hashed, ux_mode: "popup", itp_support: true, use_fedcm_for_button: true,
-        callback: async (r) => { try { await run(sb.auth.signInWithIdToken({ provider: "google", token: r.credential, nonce: raw })); toast("Signed in with Google"); } catch (e) { oops(e); } } });
-      window.google.accounts.id.renderButton(box, { theme: "outline", size: "large", shape: "pill", text, logo_alignment: "left", width: Math.min(340, Math.max(220, box.clientWidth || 300)) });
-    } catch { box.replaceChildren(fallback()); }
+    try { await gisInit(); window.google.accounts.id.renderButton(box, { theme: "outline", size: "large", shape: "pill", text, logo_alignment: "left", width: Math.min(340, Math.max(220, box.clientWidth || 300)) }); }
+    catch { box.replaceChildren(fallback()); }
   })();
   return box;
+}
+// Continue as a remembered Google profile: Google asks to confirm that account, nothing happens silently.
+async function googleAs(email) {
+  try { await gisInit(email); window.google.accounts.id.prompt((n) => { if (n.isNotDisplayed?.() || n.isSkippedMoment?.()) toast("Use the Google button below and pick " + email); }); }
+  catch { toast("Use the Google button below and pick " + email); }
 }
 const PROVIDERS = { google: "Continue with Google", github: "Continue with GitHub", azure: "Continue with Microsoft", apple: "Continue with Apple", facebook: "Continue with Facebook" };
 function renderSignIn(startMode) {
@@ -348,6 +373,17 @@ function renderSignIn(startMode) {
     const oauth = oauthButtons(mode === "create" ? "Sign up" : "Continue");
     const or = oauth.length ? h("p", { class: "note", style: "text-align:center", text: "or with your email" }) : null;
     const invite = pending ? h("p", { class: "info", text: "You've been invited to a group. Sign in or create your account to join." }) : null;
+    const keep = h("input", { type: "checkbox", checked: remembering() || null });
+    keep.onchange = () => { try { localStorage.setItem("fs_remember", keep.checked ? "1" : "0"); } catch {} };
+    const keepBox = h("label", { class: "check", style: "font-size:14px" }, keep, "Keep me signed in on this device (untick on shared computers)");
+    const profs = mode === "signin" ? getProfiles() : [];
+    const chooser = profs.length ? h("div", { class: "stack", style: "gap:8px" }, h("strong", { text: "Profiles on this device" }),
+      ...profs.map((p) => h("div", { class: "card", style: "padding:10px 12px;display:flex;gap:10px;align-items:center" },
+        p.avatar ? h("img", { src: p.avatar, alt: "", width: 36, height: 36, style: "border-radius:50%", referrerpolicy: "no-referrer" }) : h("span", { style: "width:36px;height:36px;border-radius:50%;background:var(--tint);display:grid;place-items:center;font-weight:700", text: (p.name || "?").slice(0, 1).toUpperCase() }),
+        h("div", { class: "grow", style: "flex:1" }, h("strong", { text: p.name }), h("span", { class: "note", style: "display:block", text: `${p.email} · ${p.method === "google" ? "Google" : "Email"}` })),
+        p.method === "google" && C.googleClientId ? h("button", { type: "button", class: "btn ghost small", onclick: () => googleAs(p.email) }, "Continue") : h("button", { type: "button", class: "btn ghost small", onclick: () => { const e = card.querySelector('input[type=email]'); if (e) { e.value = p.email; card.querySelector('input[type=password]')?.focus(); } } }, "Use this profile"),
+        h("button", { type: "button", class: "btn ghost small", "aria-label": "Remove " + p.name + " from this device", title: "Remove from this device", onclick: () => { setProfiles(getProfiles().filter((x) => x.id !== p.id)); draw(); } }, "×"))),
+      h("p", { class: "note", text: "Or use another account below." })) : null;
     const email = inp({ type: "email", required: true, autocomplete: "email", placeholder: "you@example.com" });
     if (mode === "create") {
       const name = inp({ required: true, autocomplete: "name", placeholder: "Your name (e.g., Radha Devi Dasi)" });
@@ -367,12 +403,12 @@ function renderSignIn(startMode) {
             out.replaceChildren(h("p", { class: "info", text: `Almost done! We sent a confirmation link to ${email.value.trim()}. Click it to open your new account.` }));
           } catch (er) { oops(er); } finally { btn.disabled = false; }
         } }, field("Full name", name), field("Email", email), h("div", { class: "two" }, field("Password", pw, "At least 8 characters"), field("Password again", pw2)),
-          h("label", { class: "check" }, agree, "I'll use Festival Seva kindly and keep guests' details private"), btn, out),
+          h("label", { class: "check" }, agree, "I'll use Festival Seva kindly and keep guests' details private"), keepBox, btn, out),
         h("p", { class: "note", text: "One account per email. If you later use Google with the same email, it opens this same account." }));
     } else {
       const pw = h("input", { type: "password", autocomplete: "current-password" });
       const btn = h("button", { class: "btn primary", type: "submit" }, "Sign in");
-      card.replaceChildren(tabs, h("h2", { text: "Welcome back" }), invite, ...oauth, or,
+      card.replaceChildren(tabs, h("h2", { text: "Welcome back" }), invite, chooser, ...oauth, or,
         h("form", { class: "f", onsubmit: async (e) => {
           e.preventDefault(); btn.disabled = true;
           try {
@@ -383,7 +419,7 @@ function renderSignIn(startMode) {
           h("button", { type: "button", class: "btn ghost small", onclick: async () => {
             if (!email.value.trim()) { toast("Type your email first"); return; }
             try { rememberReturn("#/account?reset=1"); await run(sb.auth.resetPasswordForEmail(email.value.trim(), { redirectTo: AUTH_BACK() })); out.replaceChildren(h("p", { class: "info", text: "If that email has an account, a reset link is on its way." })); } catch (er) { oops(er); }
-          } }, "Forgot password"), out));
+          } }, "Forgot password"), keepBox, out));
     }
   };
   draw();
@@ -1427,9 +1463,9 @@ async function renderAccount(q) {
         h("form", { class: "panel f", onsubmit: async (e) => { e.preventDefault(); if (pw.value.length < 8) { toast("At least 8 characters"); return; } if (pw.value !== pw2.value) { toast("The passwords don't match"); return; } try { await run(sb.auth.updateUser({ password: pw.value })); pw.value = pw2.value = ""; toast("Password saved"); if (reset) go("#/"); } catch (er) { oops(er); } } },
           h("h2", { text: reset ? "Set a new password" : "Password" }), h("p", { class: "note", text: "Optional. You can always sign in with an email link or Google instead." }), h("div", { class: "two" }, field("New password", pw), field("Again", pw2)), h("button", { class: "btn ghost", type: "submit" }, "Save password")),
         h("div", { class: "panel" }, h("h2", { text: "Plan" }), h("p", {}, (S.profile?.plan || "free") === "supporter" ? "Supporter. Thank you!" : "Free"), h("a", { class: "btn ghost small", href: "#/support" }, "Plans and support"),
-          h("button", { class: "btn ghost small", onclick: async () => { await sb.auth.signOut(); go("#/"); } }, "Sign out")),
+          h("button", { class: "btn ghost small", onclick: async () => { gisOff(); await sb.auth.signOut(); go("#/signin"); } }, "Sign out")),
         h("div", { class: "panel" }, h("h2", { text: "Security" }), h("p", { class: "note", text: "Signs you out on every phone, computer and browser, including any you don't recognize. You'll need to sign in again here too." }),
-          h("button", { class: "btn ghost danger", onclick: async () => { if (!confirm("Sign out of Festival Seva on all devices?")) return; try { await run(sb.auth.signOut({ scope: "global" })); toast("Signed out everywhere"); go("#/"); } catch (e) { oops(e); } } }, "Sign out of all devices")))));
+          h("button", { class: "btn ghost danger", onclick: async () => { if (!confirm("Sign out of Festival Seva on all devices?")) return; try { gisOff(); await run(sb.auth.signOut({ scope: "global" })); toast("Signed out everywhere"); go("#/signin"); } catch (e) { oops(e); } } }, "Sign out of all devices")))));
 }
 
 // ---------- plans and support ----------
