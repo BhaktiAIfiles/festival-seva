@@ -24,7 +24,8 @@ const h = (t, a = {}, ...kids) => {
 };
 const toast = (m) => { const t = h("div", { class: "toast", role: "status", text: m }); document.body.append(t); setTimeout(() => t.remove(), 3400); };
 const run = async (p) => { const { data, error } = await p; if (error) throw error; return data; };
-const oops = (e) => { console.error(e); toast(e?.message ? "Sorry: " + e.message : "Something went wrong"); };
+const friendly = (m) => /coerce the result to a single JSON object|0 rows/i.test(m || "") ? "That item isn't available to your account. You may need an invite to the group, or it was removed." : /row-level security|permission denied/i.test(m || "") ? "Your role in this group doesn't allow that. Ask a group admin." : m;
+const oops = (e) => { console.error(e); toast(e?.message ? "Sorry: " + friendly(e.message) : "Something went wrong"); };
 const num = (v) => { const n = parseFloat(String(v ?? "").replace(",", ".")); return isFinite(n) ? n : 0; };
 const fmtN = (n, d = 0) => (Math.round(n * 10 ** d) / 10 ** d).toLocaleString();
 const fmtDate = (s, opt = { weekday: "short", month: "short", day: "numeric", year: "numeric" }) => s ? new Date(s).toLocaleDateString(undefined, opt) : "Date not set";
@@ -292,7 +293,7 @@ async function render() {
     return await renderHome();
   } catch (e) {
     oops(e);
-    app.replaceChildren(h("div", { class: "pad" }, empty("This page could not open", e.message || "Please try again.", h("a", { class: "btn primary", href: "#/" }, "Go home"))));
+    app.replaceChildren(h("div", { class: "pad" }, empty("This page could not open", friendly(e.message) || "Please try again.", h("a", { class: "btn primary", href: "#/" }, "Go home"))));
   }
 }
 
@@ -477,7 +478,8 @@ function renderOrgNew() {
 }
 
 async function renderOrg(id, tab) {
-  const org = await run(sb.from("orgs").select("*").eq("id", id).single());
+  const org = await run(sb.from("orgs").select("*").eq("id", id).maybeSingle());
+  if (!org) { app.replaceChildren(h("div", { class: "pad" }, empty("This group isn't open to you yet", "You may not be a member. Ask the group's admin for an invite link, or check that you're signed in with the right account.", h("a", { class: "btn primary", href: "#/" }, "Go home")))); return; }
   const lead = isLeader(id), admin = myRole(id) === "admin";
   const tabs = [["events", "Programs"], ["people", "People"], ["chat", "Chat"], ["give", "Donations"], ["suppliers", "Suppliers"], ["garlands", "Garlands"], ["saved", "Saved"], ["archive", "Archive"]];
   const body = h("div", { class: "stack" });
@@ -702,7 +704,8 @@ async function renderEventForm(orgId, ev) {
 const stat = (b, s) => h("div", { class: "stat" }, h("b", { text: String(b) }), h("span", { text: s }));
 
 async function renderEvent(id, tab) {
-  const ev = await run(sb.from("events").select("*").eq("id", id).single());
+  const ev = await run(sb.from("events").select("*").eq("id", id).maybeSingle());
+  if (!ev) { app.replaceChildren(h("div", { class: "pad" }, empty("This program isn't open to you", "It may be for members only, or it was deleted. Ask the organizer for an invite link to their group.", h("a", { class: "btn primary", href: "#/" }, "Go home")))); return; }
   const org = S.orgs.find((o) => o.id === ev.org_id);
   const lead = isLeader(ev.org_id);
   const tabs = [["plan", "Plan"], ["prasadam", "Prasadam"], ["tasks", "Checklist"], ["teams", "Teams"], ["guests", "Guests"], ["chat", "Chat"], ["saved", "Saved"]];
@@ -1141,7 +1144,8 @@ async function renderRecipes(q) {
     h("div", { class: "row", style: "margin-bottom:14px" }, chips, fs, h("label", { class: "check" }, vg, "Vegan only")), grid);
 }
 async function renderRecipe(id) {
-  const r = await run(sb.from("recipes").select("*").eq("id", id).single());
+  const r = await run(sb.from("recipes").select("*").eq("id", id).maybeSingle());
+  if (!r) { app.replaceChildren(h("div", { class: "pad" }, empty("Recipe not found", "It may have been removed.", h("a", { class: "btn primary", href: "#/recipes" }, "All recipes")))); return; }
   const votes = await run(sb.from("recipe_votes").select("*").eq("recipe_id", id));
   const mine = S.user ? votes.find((v) => v.user_id === S.user.id) || {} : {};
   const rated = votes.filter((v) => v.stars);
@@ -1183,7 +1187,8 @@ function levelPicker(r) {
 }
 async function renderRecipeForm(id) {
   if (!S.user) return renderSignIn();
-  const r = id ? await run(sb.from("recipes").select("*").eq("id", id).single()) : { category: "Sabji", serves: 10, ingredients: [{ q: "", unit: "", name: "" }], steps: [""], festivals: [], photos: [] };
+  const r = id ? await run(sb.from("recipes").select("*").eq("id", id).maybeSingle()) : { category: "Sabji", serves: 10, ingredients: [{ q: "", unit: "", name: "" }], steps: [""], festivals: [], photos: [] };
+  if (!r) { app.replaceChildren(h("div", { class: "pad" }, empty("Recipe not found", "It may have been removed.", h("a", { class: "btn primary", href: "#/recipes" }, "All recipes")))); return; }
   const title = inp({ required: true, value: r.title || "" }), cat = sel(CATS, r.category), serves = inp({ type: "number", min: 1, value: r.serves });
   const story = h("textarea", { placeholder: "Where this recipe comes from, who taught it, when it's served.", value: r.story || "" });
   const tips = h("textarea", { placeholder: "Large-batch tips, timing, pot sizes.", value: r.tips || "" });
