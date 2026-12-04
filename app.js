@@ -547,7 +547,11 @@ async function renderOrg(id, tab) {
   if (tab === "suppliers") await suppliersView(org, body);
   if (tab === "garlands") await garlandsView(org, body);
   if (tab === "saved") await savedList(body, { org_id: id });
-  if (tab === "archive") await archiveList(body, [id]);
+  if (tab === "archive") {
+    if (admin) body.append(h("div", { class: "panel" }, h("h2", { text: "Back up the whole group" }), h("p", { class: "note", text: "Everything is saved online automatically. This also gives you your own copy on your computer: every program, checklist, team, RSVP, recipe on menus, chat, saved link, supplier, garland size and donation method." }),
+      h("button", { class: "btn primary", onclick: () => exportGroup(id).catch(oops) }, "Download group backup")));
+    await archiveList(body, [id]);
+  }
 }
 
 async function orgPeople(org, body, admin) {
@@ -697,11 +701,17 @@ async function renderEventForm(orgId, ev) {
   const vis = sel([["public", "Public: on the festival calendar"], ["unlisted", "Unlisted: anyone with the link"], ["members", "Members of the group"], ["private", "Private: leaders only"]], ev?.visibility || "members");
   const desc = h("textarea", { placeholder: "What guests should know: program schedule, what to bring, dress, parking.", value: ev?.description || "" });
   const hot = h("input", { type: "checkbox", checked: ev?.settings?.hot || null });
+  const draftKey = "fs_draft_event_" + orgId;
+  const F = { title, when, hours, venue, address, city, expected, kids, setting, vis, desc };
+  let restored = false;
+  if (!editing) { try { const d = JSON.parse(localStorage.getItem(draftKey) || "null"); if (d) { for (const [k, el] of Object.entries(F)) if (d[k] != null) el.value = d[k]; if (d.kind) kind = d.kind; hot.checked = !!d.hot; restored = true; } } catch {} }
+  const saveDraft = () => { if (editing) return; try { localStorage.setItem(draftKey, JSON.stringify({ ...Object.fromEntries(Object.entries(F).map(([k, el]) => [k, el.value])), kind, hot: hot.checked, at: Date.now() })); } catch {} };
+  Object.values(F).forEach((el) => el.addEventListener("input", saveDraft)); hot.addEventListener("change", saveDraft);
   const kindBox = h("div", { class: "choices", role: "group", "aria-label": "Type of program" });
   const preview = h("div", { class: "stats" });
   const checkOut = h("div", { class: "stack" });
   const draw = () => {
-    kindBox.replaceChildren(...KINDS.map(([k, d]) => h("button", { type: "button", class: "choice", "aria-pressed": k === kind ? "true" : "false", onclick: () => { kind = k; if (!title.value || KINDS.some(([x]) => title.value.startsWith(x))) title.value = k + (when.value ? " " + new Date(when.value).getFullYear() : ""); draw(); } }, h("strong", { text: k }), h("small", { text: d }))));
+    kindBox.replaceChildren(...KINDS.map(([k, d]) => h("button", { type: "button", class: "choice", "aria-pressed": k === kind ? "true" : "false", onclick: () => { kind = k; if (!title.value || KINDS.some(([x]) => title.value.startsWith(x))) title.value = k + (when.value ? " " + new Date(when.value).getFullYear() : ""); draw(); saveDraft(); } }, h("strong", { text: k }), h("small", { text: d }))));
     const c = calc({ kind, expected: expected.value, kids_pct: kids.value, hours: hours.value, setting: setting.value, settings: { hot: hot.checked } });
     const [tn, td] = tier(c.N);
     preview.replaceChildren(stat(tn, td), stat(fmtN(c.plates), "plates of prasadam"), stat(fmtN(c.waterGal, 1), "gallons of water"), stat(c.volTotal, "volunteers suggested"), stat(c.cars, "parking spaces"), stat(c.toilets || "Host", "restrooms"));
@@ -728,7 +738,7 @@ async function renderEventForm(orgId, ev) {
       h("a", { href: "https://www.eventbrite.com/d/" + encodeURIComponent((city.value || "").split(",")[0].trim().toLowerCase().replace(/\s+/g, "-") || "online") + "/events/", target: "_blank", rel: "noopener" }, "Eventbrite"), ", and your city's events page."));
     checkOut.replaceChildren(...out);
   };
-  app.replaceChildren(h("div", { class: "head" }, h("span", { class: "kick", text: org?.name }), h("h1", { text: editing ? "Program settings" : "Plan a new program" })),
+  app.replaceChildren(h("div", { class: "head" }, h("span", { class: "kick", text: org?.name }), h("h1", { text: editing ? "Program settings" : "Plan a new program" }), restored ? h("p", { class: "info" }, "We kept your unfinished program from last time. ", h("button", { type: "button", class: "btn ghost small", onclick: () => { try { localStorage.removeItem(draftKey); } catch {} render(); } }, "Start fresh")) : null),
     h("form", { class: "f", onsubmit: async (e) => {
       e.preventDefault();
       const btn = e.submitter; if (btn) btn.disabled = true;
@@ -739,6 +749,7 @@ async function renderEventForm(orgId, ev) {
         const made = await run(sb.from("events").insert(row).select().single());
         await run(sb.from("tasks").insert(starterTasks(made)));
         await run(sb.from("teams").insert(starterTeams(made)));
+        try { localStorage.removeItem(draftKey); } catch {}
         toast("Program created with a starter checklist and teams"); go("#/event/" + made.id);
       } catch (er) { oops(er); } finally { if (btn) btn.disabled = false; }
     } },
@@ -1492,6 +1503,32 @@ function renderSupport() {
 
 // ---------- festival archive: past programs, festival files, templates ----------
 const ARCHIVE_FORMAT = "festival-seva-archive";
+async function exportGroup(orgId) {
+  const org = S.orgs.find((o) => o.id === orgId); if (!org) return;
+  toast("Preparing your backup…");
+  const evs = await run(sb.from("events").select("*").eq("org_id", orgId));
+  const ids = evs.map((e) => e.id);
+  const inEv = (t, cols = "*") => ids.length ? run(sb.from(t).select(cols).in("event_id", ids)) : Promise.resolve([]);
+  const [members, tasks, teams, rsvps, gq, menu, msgs, saves, sups, garlands, give] = await Promise.all([
+    run(sb.from("org_members").select("user_id, role, joined_at").eq("org_id", orgId)),
+    inEv("tasks"), inEv("teams"), inEv("rsvps"), inEv("guest_questions"), inEv("menu_items", "*, recipes(*)"),
+    run(sb.from("messages").select("*").eq("org_id", orgId).order("created_at")),
+    run(sb.from("saves").select("*").eq("org_id", orgId)),
+    run(sb.from("suppliers").select("*").eq("org_id", orgId)),
+    run(sb.from("garland_sizes").select("*").eq("org_id", orgId)),
+    run(sb.from("donation_methods").select("*").eq("org_id", orgId)),
+  ]);
+  const profs = members.length ? await run(sb.from("profiles").select("id,name,phone").in("id", members.map((m) => m.user_id))) : [];
+  const P = Object.fromEntries(profs.map((p) => [p.id, p]));
+  const { invite_code, ...orgCopy } = org;
+  const bundle = { format: "festival-seva-group-backup", version: 1, exported_at: new Date().toISOString(), group: orgCopy,
+    members: members.map((m) => ({ ...m, name: P[m.user_id]?.name || null, phone: P[m.user_id]?.phone || null })),
+    programs: evs, tasks, teams, rsvps, guest_questions: gq, menu, messages: msgs, saved: saves, suppliers: sups, garlands, donation_methods: give };
+  const name = `${org.name.replace(/[^\w\s-]+/g, "").trim().replace(/\s+/g, "-") || "group"}-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  const a = h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(bundle, null, 1)], { type: "application/json" })), download: name });
+  document.body.append(a); a.click(); a.remove();
+  toast("Backup downloaded. Keep it somewhere safe; it includes guests' contact details.");
+}
 async function archiveList(body, orgIds) {
   const evs = await run(sb.from("events").select("*").in("org_id", orgIds).order("starts_at", { ascending: false }));
   const past = evs.filter((e) => e.archived_at || (e.starts_at && new Date(e.starts_at).getTime() < Date.now() - 864e5));
