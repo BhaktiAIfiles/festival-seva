@@ -9,4 +9,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Visit the database
-        run: curl -fsS -o /dev/null "https://pygzpzjpulkqdrogxfsy.supabase.co/rest/v1/recipes?select=id&limit=1" -H "apikey: sb_publishable_qttrA1xc59RhNKF45id7rg_IUFAfswn"
+        run: |
+          curl -fsS -o /dev/null "https://pygzpzjpulkqdrogxfsy.supabase.co/rest/v1/recipes?select=id&limit=1" -H "apikey: sb_publishable_qttrA1xc59RhNKF45id7rg_IUFAfswn"
+          echo "Database visited"
