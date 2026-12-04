@@ -34,7 +34,7 @@ function scrubAuthFromUrl() {
   history.replaceState(null, "", location.pathname + (qs ? "?" + qs : "") + (hasHash ? ret : (location.hash || ret)));
 }
 const app = document.getElementById("app");
-const S = { user: null, profile: null, orgs: [], appAdmin: false, live: [] };
+const S = { user: null, profile: null, orgs: [], appAdmin: false, logAdmin: false, live: [] };
 
 // ---------- tiny helpers ----------
 // Let append/replaceChildren skip empty slots (null, undefined, false) so optional parts never print "null".
@@ -233,16 +233,18 @@ async function loadMe() {
   if (!sb) return;
   const { data } = await sb.auth.getSession();
   S.user = data.session?.user || null;
-  if (!S.user) { S.profile = null; S.orgs = []; S.appAdmin = false; return; }
-  const [prof, mem, adm] = await Promise.all([
+  if (!S.user) { S.profile = null; S.orgs = []; S.appAdmin = false; S.logAdmin = false; return; }
+  const [prof, mem, adm, logAdm] = await Promise.all([
     sb.from("profiles").select("*").eq("id", S.user.id).maybeSingle(),
     sb.from("org_members").select("role, orgs(*)").eq("user_id", S.user.id),
     sb.from("app_admins").select("user_id").eq("user_id", S.user.id).maybeSingle(),
+    sb.rpc("is_log_admin"),
   ]);
   S.profile = prof.data || { id: S.user.id, name: S.user.email, status: "online", plan: "free" };
   rememberProfile(S.user, S.profile);
   S.orgs = (mem.data || []).filter((m) => m.orgs).map((m) => ({ ...m.orgs, role: m.role }));
   S.appAdmin = !!adm.data;
+  S.logAdmin = logAdm.data === true;
 }
 const presence = (p) => {
   if (!p) return ["away", "Away"];
@@ -275,6 +277,7 @@ function drawWho() {
     g.onchange = () => { if (g.value) go("#/org/" + g.value); };
     who.append(g);
   }
+  if (S.logAdmin) who.append(h("a", { href: "#/activity", class: "btn small ghost on-blue", title: "Visitors, sign-ins and sign-ups" }, "Activity log"));
   who.append(h("a", { href: "#/account", style: "color:#fffdf8;font-weight:600;text-decoration:none", title: "My account" }, (S.profile?.name || "Account").split(" ")[0]), h("span", { class: "dot " + cls, title: "My status" }), s, h("button", { class: "btn small ghost on-blue", onclick: async () => { gisOff(); await sb.auth.signOut(); S.user = null; drawWho(); go("#/signin"); } }, "Sign out"));
 }
 setInterval(() => { if (S.user && sb) sb.from("profiles").update({ last_seen: new Date().toISOString() }).eq("id", S.user.id).then(() => {}); }, 120e3);
@@ -320,6 +323,7 @@ async function render() {
     if (top === "inbox") return await renderInbox();
     if (top === "archive") return await renderArchive();
     if (top === "account") return await renderAccount(q);
+    if (top === "activity") return await renderActivity(q);
     return await renderHome();
   } catch (e) {
     oops(e);
@@ -1479,6 +1483,58 @@ async function renderAccount(q) {
           h("button", { class: "btn ghost danger", onclick: async () => { if (!confirm("Sign out of Festival Seva on all devices?")) return; try { gisOff(); await run(sb.auth.signOut({ scope: "global" })); toast("Signed out everywhere"); go("#/signin"); } catch (e) { oops(e); } } }, "Sign out of all devices")))));
 }
 
+// ---------- activity log (main admins only) ----------
+const visitorId = () => { try { let v = localStorage.getItem("fs_vid"); if (!v) { v = crypto.randomUUID(); localStorage.setItem("fs_vid", v); } return v; } catch { return null; } };
+const deviceKind = () => { const u = navigator.userAgent; return /iPad|Tablet/i.test(u) || (/Android/i.test(u) && !/Mobile/i.test(u)) ? "tablet" : /Mobi|iPhone|Android/i.test(u) ? "phone" : "computer"; };
+let visitLogged = false;
+async function logVisit() {
+  if (!sb || visitLogged) return;
+  visitLogged = true;
+  const v = visitorId(); if (!v) return;
+  let ref = ""; try { const r = document.referrer ? new URL(document.referrer) : null; if (r && r.host !== location.host) ref = r.host; } catch {}
+  const page = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[0] || "home").slice(0, 40);
+  try { await sb.rpc("log_visit", { p_visitor: v, p_page: page, p_referrer: ref, p_device: deviceKind() }); } catch {}
+}
+const METHOD = { email: "Email", google: "Google", facebook: "Facebook", github: "GitHub", azure: "Microsoft", apple: "Apple" };
+async function renderActivity(q) {
+  if (!S.logAdmin) { app.replaceChildren(h("div", { class: "pad" }, empty("Not available", "The activity log is only for the main admin accounts.", h("a", { class: "btn primary", href: "#/" }, "Go home")))); return; }
+  const days = [7, 30, 90].includes(+q.get("days")) ? +q.get("days") : 30;
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "America/Chicago";
+  const since = new Date(Date.now() - days * 864e5).toISOString();
+  const [daily, people, visits] = await Promise.all([
+    run(sb.rpc("activity_daily", { p_days: days, p_tz: tz })),
+    run(sb.from("activity_log").select("created_at,kind,email,method").in("kind", ["signin", "signup"]).gte("created_at", since).order("created_at", { ascending: false }).limit(300)),
+    run(sb.from("activity_log").select("created_at,page,referrer,device,user_id").eq("kind", "visit").gte("created_at", since).order("created_at", { ascending: false }).limit(1000)),
+  ]);
+  const sum = (k) => daily.reduce((a, r) => a + Number(r[k] || 0), 0);
+  const today = daily[0] || {};
+  const tally = (arr, key) => Object.entries(arr.reduce((m, r) => { const k = r[key] || "direct"; m[k] = (m[k] || 0) + 1; return m; }, {})).sort((a, b) => b[1] - a[1]).slice(0, 8);
+  const csv = () => {
+    const rows = [["Day", "Visitors", "Visits", "Signed-in visitors", "Sign-ins", "Sign-ups"], ...daily.map((r) => [r.day, r.visitors, r.visits, r.signed_in, r.signins, r.signups])];
+    const a = h("a", { href: URL.createObjectURL(new Blob([rows.map((r) => r.join(",")).join("\n")], { type: "text/csv" })), download: `festival-seva-activity-${daily.at(-1)?.day}-to-${daily[0]?.day}.csv` }); a.click();
+  };
+  const dayLabel = (d) => new Date(d + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+  app.replaceChildren(
+    h("div", { class: "head" }, h("h1", { text: "Activity log" }), h("p", { class: "note", text: `Visitors, sign-ins and sign-ups by day (${tz}). Only the main admin accounts can see this page.` })),
+    h("div", { class: "row", style: "margin-bottom:14px;gap:8px;flex-wrap:wrap" }, [7, 30, 90].map((n) => h("a", { class: "btn small " + (n === days ? "primary" : "ghost"), href: "#/activity?days=" + n }, `Last ${n} days`)), h("button", { class: "btn small ghost", onclick: csv }, "Download daily totals (CSV)")),
+    h("div", { class: "stats", style: "margin-bottom:18px" },
+      [["Visitors today", today.visitors], ["Sign-ins today", today.signins], ["Sign-ups today", today.signups], [`Visitors, ${days} days`, sum("visitors")], [`Sign-ins, ${days} days`, sum("signins")], [`Sign-ups, ${days} days`, sum("signups")]]
+        .map(([l, v]) => h("div", { class: "stat" }, h("b", { text: fmtN(Number(v || 0)) }), h("span", { text: l })))),
+    h("div", { class: "cols" },
+      h("div", { class: "panel", style: "overflow-x:auto" }, h("h2", { text: "Daily log" }),
+        h("table", {}, h("thead", {}, h("tr", {}, ["Day", "Visitors", "Visits", "Signed in", "Sign-ins", "Sign-ups"].map((t) => h("th", { text: t })))),
+          h("tbody", {}, daily.map((r) => h("tr", {}, h("td", { text: dayLabel(r.day) }), [r.visitors, r.visits, r.signed_in, r.signins, r.signups].map((v) => h("td", { text: fmtN(Number(v)) })))))),
+        h("p", { class: "note", text: "Visitors: different devices that opened the app. Visits: a device counts again after 30 minutes away. Signed in: visitors who were signed in." })),
+      h("div", { class: "stack" },
+        h("div", { class: "panel" }, h("h2", { text: "Recent sign-ins and sign-ups" }),
+          people.length ? h("ul", { class: "list" }, people.slice(0, 60).map((p) => h("li", {}, h("span", { class: "badge " + (p.kind === "signup" ? "ok" : "sky"), text: p.kind === "signup" ? "New account" : "Sign-in" }), h("span", { class: "grow", text: p.email || "(no email)" }), h("span", { class: "note", text: `${METHOD[p.method] || p.method || ""} · ${fmtDate(p.created_at, { month: "short", day: "numeric" })} ${fmtTime(p.created_at)}` }))))
+            : h("p", { class: "note", text: "No sign-ins or sign-ups in this period." })),
+        h("div", { class: "panel" }, h("h2", { text: "Where visitors came from" }),
+          visits.length ? h("ul", { class: "list" }, tally(visits, "referrer").map(([k, n]) => h("li", {}, h("span", { class: "grow", text: k === "direct" ? "Direct or a shared link" : k }), h("b", { text: fmtN(n) })))) : h("p", { class: "note", text: "No visits yet." }),
+          h("h3", { text: "Devices" }), h("ul", { class: "list" }, tally(visits, "device").map(([k, n]) => h("li", {}, h("span", { class: "grow", text: k[0].toUpperCase() + k.slice(1) }), h("b", { text: fmtN(n) })))),
+          h("h3", { text: "First page opened" }), h("ul", { class: "list" }, tally(visits, "page").map(([k, n]) => h("li", {}, h("span", { class: "grow", text: k }), h("b", { text: fmtN(n) }))))))));
+}
+
 // ---------- plans and support ----------
 function renderSupport() {
   const plan = S.profile?.plan || "free";
@@ -1733,4 +1789,4 @@ if (sb) sb.auth.onAuthStateChange((evt, session) => {
   lastUid = uid;
   setTimeout(async () => { await loadMe(); drawWho(); render(); }, 0); // never await Supabase calls inside this callback
 });
-(async () => { try { if (sb) await sb.auth.getSession(); scrubAuthFromUrl(); await loadMe(); lastUid = S.user?.id || null; } catch (e) { console.error(e); } drawWho(); render(); })();
+(async () => { try { if (sb) await sb.auth.getSession(); scrubAuthFromUrl(); await loadMe(); lastUid = S.user?.id || null; } catch (e) { console.error(e); } drawWho(); render(); logVisit(); })();
