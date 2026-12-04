@@ -88,7 +88,7 @@ const KINDS = [
   ["Ratha Yatra", "Chariot festival, parade and fair"],
   ["Nrsimha Caturdasi", "Appearance of Lord Nrsimhadeva"],
   ["Diwali", "Festival of lights, Damodara month"],
-  ["Bhakti Vriksha", "Small group gathering in a home"],
+  ["Bhakti Vriksha", "Kirtan, class and prasadam together"],
   ["Home program", "Kirtan and prasadam at a devotee's home"],
   ["Kirtan festival", "Extended kirtan program"],
   ["Book festival", "Book table, distribution and outreach"],
@@ -101,7 +101,6 @@ const FASTING = {
   "Nrsimha Caturdasi": "Traditionally devotees fast until dusk. Plan the feast for after sunset.",
   "Ekadasi": "No grains or beans on Ekadasi. Break the fast the next day within the local break-fast window.",
 };
-const tier = (n) => n <= 30 ? ["Intimate", "5 to 30 people"] : n <= 200 ? ["Community", "30 to 200 people"] : n <= 1500 ? ["Festival", "200 to 1,500 people"] : ["Grand", "1,500 people and more"];
 
 // Calculation engine: headcount x per-person rate x adjustments. Defaults are editable per event in settings.
 function calc(ev) {
@@ -503,7 +502,7 @@ function rsvpHome(evs, rs, gq) {
 }
 const eventCard = (e) => {
   const org = S.orgs.find((o) => o.id === e.org_id);
-  return h("a", { class: "card", href: "#/event/" + e.id }, h("span", { class: "kick", text: `${e.kind} · ${tier(num(e.expected))[0]}` }), h("h3", { text: e.title }),
+  return h("a", { class: "card", href: "#/event/" + e.id }, h("span", { class: "kick", text: e.kind }), h("h3", { text: e.title }),
     h("span", { class: "note", text: `${fmtDate(e.starts_at)}${e.starts_at ? " · " + fmtTime(e.starts_at) : ""}` }), h("span", { class: "note", text: [e.venue || e.city, org?.name].filter(Boolean).join(" · ") }),
     h("div", { class: "row" }, h("span", { class: "badge sky", text: `${num(e.expected)} expected` }), S.rsvpCount?.[e.id] != null ? h("span", { class: "badge ok", text: `${S.rsvpCount[e.id]} RSVP going` }) : null, h("span", { class: "badge", text: e.visibility })));
 };
@@ -717,8 +716,7 @@ async function renderEventForm(orgId, ev) {
   const draw = () => {
     kindBox.replaceChildren(...KINDS.map(([k, d]) => h("button", { type: "button", class: "choice", "aria-pressed": k === kind ? "true" : "false", onclick: () => { kind = k; if (!title.value || KINDS.some(([x]) => title.value.startsWith(x))) title.value = k + (when.value ? " " + new Date(when.value).getFullYear() : ""); draw(); saveDraft(); } }, h("strong", { text: k }), h("small", { text: d }))));
     const c = calc({ kind, expected: expected.value, kids_pct: kids.value, hours: hours.value, setting: setting.value, settings: { hot: hot.checked } });
-    const [tn, td] = tier(c.N);
-    preview.replaceChildren(stat(tn, td), stat(fmtN(c.plates), "plates of prasadam"), stat(fmtN(c.waterGal, 1), "gallons of water"), stat(c.volTotal, "volunteers suggested"), stat(c.cars, "parking spaces"), stat(c.toilets || "Host", "restrooms"));
+    preview.replaceChildren(stat(fmtN(c.N), "people expected"), stat(fmtN(c.plates), "plates of prasadam"), stat(fmtN(c.waterGal, 1), "gallons of water"), stat(c.volTotal, "volunteers suggested"), stat(c.cars, "parking spaces"), stat(c.toilets || "Host", "restrooms"));
   };
   [expected, kids, hours, setting, hot, when].forEach((el) => el.addEventListener("input", draw));
   draw();
@@ -777,7 +775,7 @@ async function renderEvent(id, tab) {
   if (lead) tabs.push(["settings", "Settings"]);
   const body = h("div", { class: "stack" });
   app.replaceChildren(
-    h("div", { class: "head" }, h("span", { class: "kick" }, h("a", { href: "#/org/" + ev.org_id, text: org?.name || "Group" }), ` · ${ev.kind} · ${tier(num(ev.expected))[0]}`), h("h1", { text: ev.title }),
+    h("div", { class: "head" }, h("span", { class: "kick" }, h("a", { href: "#/org/" + ev.org_id, text: org?.name || "Group" }), ` · ${ev.kind}`), h("h1", { text: ev.title }),
       h("p", { class: "note", text: [fmtDate(ev.starts_at) + (ev.starts_at ? " · " + fmtTime(ev.starts_at) : ""), ev.venue, ev.city].filter(Boolean).join(" · ") })),
     h("nav", { class: "tabs", "aria-label": "Program sections" }, tabs.map(([k, l]) => h("a", { href: `#/event/${id}/${k}`, "aria-current": k === tab ? "page" : "false" }, l))), body);
   if (tab === "plan") await eventPlan(ev, body, lead);
@@ -1739,7 +1737,7 @@ const HELP = [
   ["archive past history old file export download load open template reuse last year", "Past programs are in each group's Archive tab (or Festival archive on Home). Download a program as a festival file, open it later with Open a festival file, or use Reuse to copy it for next year."],
   ["invite link admin co-admin add leader role google gmail login", "Group admins open the group's People tab and create an invite link for a role: member, leader or admin. People who open it sign in with Google or email and join with that role."],
   ["switch group change company temple multiple", "Use the group menu at the top of the page to switch between your groups, like switching company files."],
-  ["price cost plan supporter pay stripe subscription", "Simple features are free. The Supporter plan is $1 a month or $12 a year. For large events, contact the developer from the Support page."],
+  ["price cost plan supporter pay stripe subscription", "Simple features are free. Supporter plans are $1.99 a month, $16.99 a year, $24.99 for 3 years or $99 for life. For large events, contact the developer from the Support page."],
 ];
 function helpAnswer(q) {
   const qw = words(q); let best = null, score = 0;
