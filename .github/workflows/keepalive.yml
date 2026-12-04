@@ -1,0 +1,12 @@
+name: Keep the database awake
+# Supabase pauses free projects after 7 days without visits. This visits it every 2 days.
+on:
+  schedule:
+    - cron: "23 15 */2 * *"
+  workflow_dispatch:
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Visit the database
+        run: curl -fsS -o /dev/null "https://pygzpzjpulkqdrogxfsy.supabase.co/rest/v1/recipes?select=id&limit=1" -H "apikey: sb_publishable_qttrA1xc59RhNKF45id7rg_IUFAfswn"
