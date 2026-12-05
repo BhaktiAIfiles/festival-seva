@@ -1104,7 +1104,7 @@ function partStatus(ev, d) {
   return { rows, pct, attention: rows.filter((r) => r.light === "red").length, todo: rows.filter((r) => r.light !== "green").length };
 }
 const LIGHT = { green: ["Ready", "var(--green)"], amber: ["In progress", "var(--gold)"], red: ["Needs attention", "var(--red)"], grey: ["Not started", "var(--soft)"] };
-const bar = (pct, color, big) => h("div", { class: "bar" + (big ? " big" : ""), role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.round(pct * 100) }, h("span", { style: `width:${Math.round(pct * 100)}%;background:${color}` }));
+const pbar = (pct, color, big) => h("div", { class: "bar" + (big ? " big" : ""), role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.round(pct * 100) }, h("span", { style: `width:${Math.round(pct * 100)}%;background:${color}` }));
 const overallColor = (st) => st.attention ? "var(--red)" : st.pct >= 1 ? "var(--green)" : "var(--gold)";
 function statusPanel(ev, st, lead) {
   const toggle = async (k, on) => {
@@ -1114,15 +1114,15 @@ function statusPanel(ev, st, lead) {
   const summary = st.pct >= 1 ? "Everything is ready." : st.attention ? `${st.attention} part${st.attention > 1 ? "s need" : " needs"} attention.` : `${st.todo} part${st.todo > 1 ? "s" : ""} still in progress.`;
   return h("div", { class: "panel" },
     h("div", { class: "spread" }, h("h2", { text: "Program status" }), h("strong", { style: "font-size:22px", text: Math.round(st.pct * 100) + "% ready" })),
-    bar(st.pct, overallColor(st), true), h("p", { class: "note", text: summary + (lead ? " Tick Ready when a part is fully sorted." : "") }),
+    pbar(st.pct, overallColor(st), true), h("p", { class: "note", text: summary + (lead ? " Tick Ready when a part is fully sorted." : "") }),
     h("ul", { class: "status-list" }, st.rows.map((r) => h("li", {},
       h("span", { class: "light", style: `background:${LIGHT[r.light][1]}`, title: LIGHT[r.light][0] }),
-      h("div", { class: "grow" }, h("div", { class: "spread" }, h("a", { href: `#/event/${ev.id}/${r.tab}`, text: r.label }), h("span", { class: "note", text: LIGHT[r.light][0] })), bar(r.pct, LIGHT[r.light][1]), h("span", { class: "note", text: r.text })),
+      h("div", { class: "grow" }, h("div", { class: "spread" }, h("a", { href: `#/event/${ev.id}/${r.tab}`, text: r.label }), h("span", { class: "note", text: LIGHT[r.light][0] })), pbar(r.pct, LIGHT[r.light][1]), h("span", { class: "note", text: r.text })),
       lead && r.k !== "details" ? h("label", { class: "check", style: "font-size:14px;white-space:nowrap" }, h("input", { type: "checkbox", checked: r.ready || null, onchange: (e) => toggle(r.k, e.target.checked) }), "Ready") : null))));
 }
 const cardStatus = (e) => {
   const st = S.status?.[e.id]?.status; if (!st) return null;
-  return h("div", { class: "stack", style: "gap:4px" }, bar(st.pct, overallColor(st)), h("span", { class: "note", text: `${Math.round(st.pct * 100)}% ready${st.attention ? ` · ${st.attention} need${st.attention > 1 ? "" : "s"} attention` : st.pct < 1 ? ` · ${st.todo} in progress` : ""}` }));
+  return h("div", { class: "stack", style: "gap:4px" }, pbar(st.pct, overallColor(st)), h("span", { class: "note", text: `${Math.round(st.pct * 100)}% ready${st.attention ? ` · ${st.attention} need${st.attention > 1 ? "" : "s"} attention` : st.pct < 1 ? ` · ${st.todo} in progress` : ""}` }));
 };
 
 const stat = (b, s) => h("div", { class: "stat" }, h("b", { text: String(b) }), h("span", { text: s }));
