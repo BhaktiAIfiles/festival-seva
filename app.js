@@ -903,7 +903,7 @@ async function equipmentView(org, body, lead) {
   const chips = h("div", { class: "chips" });
   const grid = h("div", { class: "stack" });
   const draw = () => {
-    chips.replaceChildren(...[["all", "Everything"], ["owned", "We own"], ["hire", "We hire"], ["lend", "We lend out"]].map(([k, l]) => h("button", { class: "chip", "aria-pressed": k === filter ? "true" : "false", style: k === filter ? "background:var(--tint);border-color:var(--saf2)" : "", onclick: () => { filter = k; draw(); } }, l)));
+    chips.replaceChildren(...[["all", "Everything"], ["owned", "We own"], ["hire", "We hire"], ["lend", "We lend out"]].map(([k, l]) => h("button", { class: "chip", "aria-pressed": k === filter ? "true" : "false", style: k === filter ? "background:var(--saf2);border-color:var(--saf2);color:#fffdf8;font-weight:600" : "", onclick: () => { filter = k; draw(); } }, l)));
     const t = q.value.toLowerCase();
     const l = inv.filter((x) => (filter === "all" || (filter === "lend" ? x.lend_out : x.ownership === filter)) && (!t || JSON.stringify(x).toLowerCase().includes(t)));
     const cats = EQ_CATS.map((c) => [c, l.filter((x) => x.category === c)]).filter(([, a]) => a.length);
