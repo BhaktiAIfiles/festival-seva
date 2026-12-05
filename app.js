@@ -1008,7 +1008,7 @@ async function renderEventForm(orgId, ev) {
     const q = encodeURIComponent(`events in ${city.value || "my city"} ${day || ""}`);
     out.push(h("p", { class: "note" }, "Local events (big games, parades, other festivals) can affect parking and turnout. We can't check every local calendar, so please also look: ",
       h("a", { href: "https://www.google.com/search?q=" + q, target: "_blank", rel: "noopener" }, "search the web"), ", ",
-      h("a", { href: "https://www.eventbrite.com/d/" + encodeURIComponent((city.value || "").split(",")[0].trim().toLowerCase().replace(/\s+/g, "-") || "online") + "/events/", target: "_blank", rel: "noopener" }, "Eventbrite"), ", and your city's events page."));
+      h("a", { href: "https://www.google.com/search?q=" + encodeURIComponent(`site:eventbrite.com events ${city.value || ""} ${day || ""}`), target: "_blank", rel: "noopener" }, "Eventbrite"), ", and your city's events page."));
     checkOut.replaceChildren(...out);
   };
   app.replaceChildren(h("div", { class: "head" }, h("span", { class: "kick", text: org?.name }), h("h1", { text: editing ? "Program settings" : "Plan a new program" }), restored ? h("p", { class: "info" }, "We kept your unfinished program from last time. ", h("button", { type: "button", class: "btn ghost small", onclick: () => { try { localStorage.removeItem(draftKey); } catch {} render(); } }, "Start fresh")) : null),
@@ -1595,8 +1595,8 @@ function holidayPanel() {
     const today = new Date().toISOString().slice(0, 10);
     box.replaceChildren(
       h("table", {}, h("thead", {}, h("tr", {}, h("th", { text: "Date" }), h("th", { text: "Holiday" }), h("th", { text: "Where" }))),
-        h("tbody", {}, ph.map((x) => h("tr", { style: x.date < today ? "opacity:.55" : null }, h("td", { style: "white-space:nowrap", text: fmtDate(x.date + "T12:00", { weekday: "short", month: "short", day: "numeric" }) }), h("td", { text: x.name + (x.localName && x.localName !== x.name ? ` (${x.localName})` : "") }), h("td", { class: "note", text: x.global || !x.counties ? "Nationwide" : x.counties.join(", ").replace(/[A-Z]{2}-/g, "") }))))),
-      lw.length ? h("div", {}, h("h3", { text: "Long weekends" }), h("ul", { class: "list" }, lw.map((w) => h("li", { style: w.endDate < today ? "opacity:.55" : null }, h("span", { class: "grow", text: `${fmtDate(w.startDate + "T12:00", { month: "short", day: "numeric" })} to ${fmtDate(w.endDate + "T12:00", { month: "short", day: "numeric" })}` }), h("span", { class: "badge sky", text: `${w.dayCount} days${w.needBridgeDay ? " with a bridge day" : ""}` }))))) : null,
+        h("tbody", {}, ph.map((x) => h("tr", { class: x.date < today ? "past" : null }, h("td", { style: "white-space:nowrap", text: fmtDate(x.date + "T12:00", { weekday: "short", month: "short", day: "numeric" }) }), h("td", { text: x.name + (x.localName && x.localName !== x.name ? ` (${x.localName})` : "") + (x.date < today ? " · past" : "") }), h("td", { class: "note", text: x.global || !x.counties ? "Nationwide" : x.counties.join(", ").replace(/[A-Z]{2}-/g, "") }))))),
+      lw.length ? h("div", {}, h("h3", { text: "Long weekends" }), h("ul", { class: "list" }, lw.map((w) => h("li", { class: w.endDate < today ? "past" : null }, h("span", { class: "grow", text: `${fmtDate(w.startDate + "T12:00", { month: "short", day: "numeric" })} to ${fmtDate(w.endDate + "T12:00", { month: "short", day: "numeric" })}` }), h("span", { class: "badge sky", text: `${w.dayCount} days${w.needBridgeDay ? " with a bridge day" : ""}` }))))) : null,
       h("p", { class: "note", text: "Public holidays from Nager.Date. School holiday periods differ by district; check your local school calendar." }));
   };
   cc.onchange = draw; yr.onchange = draw; draw();
@@ -1672,8 +1672,8 @@ function eventSearch() {
       h("div", {}, h("strong", { text: "Search the web" }), h("div", { class: "row", style: "margin-top:6px" },
         h("a", { class: "btn ghost small", href: "https://www.google.com/search?q=" + q(`Hindu ISKCON temple festival events ${c}`), target: "_blank", rel: "noopener" }, "Google"),
         h("a", { class: "btn ghost small", href: "https://www.google.com/search?q=" + q(`ISKCON ${c}`) + "&tbm=lcl", target: "_blank", rel: "noopener" }, "ISKCON nearby"),
-        h("a", { class: "btn ghost small", href: "https://www.eventbrite.com/d/" + (c.split(",")[0].trim().toLowerCase().replace(/\s+/g, "-") || "online") + "/hindu/", target: "_blank", rel: "noopener" }, "Eventbrite"),
-        h("a", { class: "btn ghost small", href: "https://www.facebook.com/events/search/?q=" + q(`Hindu ${c}`), target: "_blank", rel: "noopener" }, "Facebook events"),
+        h("a", { class: "btn ghost small", href: "https://www.google.com/search?q=" + q(`site:eventbrite.com Hindu kirtan festival ${c}`), target: "_blank", rel: "noopener" }, "Eventbrite"),
+        h("a", { class: "btn ghost small", href: "https://www.google.com/search?q=" + q(`site:facebook.com/events Hindu temple ${c}`), target: "_blank", rel: "noopener" }, "Facebook events"),
         h("a", { class: "btn ghost small", href: "https://www.meetup.com/find/?keywords=" + q("kirtan") + "&location=" + q(c), target: "_blank", rel: "noopener" }, "Meetup"))),
       h("div", {}, h("strong", { text: "Ask an AI" }), h("p", { class: "note", text: "Opens the AI with your question ready (for Gemini and Copilot it's copied, so paste it in). Use whichever AI you have." }),
         h("div", { class: "row" }, AIS.map(([n, f]) => h("a", { class: "btn ghost small", href: f(prompt_()), target: "_blank", rel: "noopener", onclick: () => { navigator.clipboard?.writeText(prompt_()).catch(() => {}); } }, n)), h("button", { type: "button", class: "btn ghost small", onclick: () => copy(prompt_()) }, "Copy question"))));
