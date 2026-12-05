@@ -155,5 +155,5 @@ tr.past td,li.past{color:var(--soft)}
 .bar>span{display:block;height:100%;border-radius:99px;transition:width .3s}
 .status-list{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:12px}
 .status-list li{display:flex;gap:12px;align-items:center}
-.status-list .grow{display:grid;gap:4px;min-width:0}
+.status-list .grow{display:grid;gap:4px;min-width:0;flex:1 1 auto}
 .light{flex:0 0 14px;width:14px;height:14px;border-radius:50%;box-shadow:0 0 0 3px var(--tint)}
