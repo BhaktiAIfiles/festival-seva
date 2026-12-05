@@ -149,3 +149,11 @@ tr.past td,li.past{color:var(--soft)}
 .foot a{display:inline-flex;align-items:center;min-height:44px;padding:0 8px}
 .foot span{display:flex;flex-wrap:wrap;align-items:center}
 .list a,.panel ul a{display:inline-flex;align-items:center;min-height:44px}
+/* readiness lights and progress bars */
+.bar{height:8px;border-radius:99px;background:var(--line);overflow:hidden}
+.bar.big{height:14px;margin:6px 0}
+.bar>span{display:block;height:100%;border-radius:99px;transition:width .3s}
+.status-list{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:12px}
+.status-list li{display:flex;gap:12px;align-items:center}
+.status-list .grow{display:grid;gap:4px;min-width:0}
+.light{flex:0 0 14px;width:14px;height:14px;border-radius:50%;box-shadow:0 0 0 3px var(--tint)}

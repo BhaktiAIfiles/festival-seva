@@ -458,6 +458,7 @@ async function renderHome() {
   const due = await rentalsDue();
   S.rsvpCount = {};
   for (const e of upcoming) S.rsvpCount[e.id] = rsvpTotals(rs.filter((r) => r.event_id === e.id)).going;
+  S.status = await loadStatus(upcoming);
   app.replaceChildren(
     h("div", { class: "head" }, h("h1", { text: `Hare Krishna${name ? ", " + name.split(" ")[0] : ""}` }), h("p", { class: "sub", text: "Your groups and coming programs." })),
     !S.orgs.length ? empty("Start with your group", "A group is your temple, centre or Bhakti Vriksha. Create one, or join with an invite code from your organizer.", h("a", { class: "btn primary", href: "#/org-new" }, "Create a group"), joinBox()) :
@@ -530,6 +531,7 @@ const eventCard = (e) => {
   return h("div", { class: "card" }, h("span", { class: "kick", text: e.kind }), h("a", { href: "#/event/" + e.id, style: "text-decoration:none;color:inherit" }, h("h3", { text: e.title })),
     h("span", { class: "note", text: `${fmtDate(e.starts_at)}${e.starts_at ? " · " + fmtTime(e.starts_at) : ""}` }), h("span", { class: "note", text: [e.venue || e.city, org?.name].filter(Boolean).join(" · ") }),
     h("div", { class: "row" }, h("span", { class: "badge sky", text: `${num(e.expected)} expected` }), S.rsvpCount?.[e.id] != null ? h("span", { class: "badge ok", text: `${S.rsvpCount[e.id]} RSVP going` }) : null, h("span", { class: "badge", text: e.visibility })),
+    cardStatus(e),
     h("div", { class: "row", style: "gap:6px" }, h("a", { class: "btn primary small", href: "#/event/" + e.id }, "Open"), programActions(e)));
 };
 function joinBox() {
@@ -567,6 +569,7 @@ async function renderOrg(id, tab) {
     h("nav", { class: "tabs", "aria-label": "Group sections" }, tabs.map(([k, l]) => h("a", { href: `#/org/${id}/${k}`, "aria-current": k === tab ? "page" : "false" }, l))), body);
   if (tab === "events") {
     const evs = (await run(sb.from("events").select("*").eq("org_id", id).order("starts_at", { ascending: false }))).filter((e) => !e.archived_at);
+    S.status = await loadStatus(evs);
     body.append(h("div", { class: "spread" }, h("h2", { text: "Programs" }), lead ? h("a", { class: "btn primary", href: "#/event-new/" + id }, "+ New program") : null),
       evs.length ? h("div", { class: "grid" }, evs.map(eventCard)) : empty("No programs yet", lead ? "Plan your first program; the setup takes about two minutes." : "Your leaders haven't added programs yet."));
   }
@@ -966,16 +969,21 @@ async function renderEventForm(orgId, ev) {
   if (!isLeader(orgId)) { app.replaceChildren(empty("Leaders only", "Ask a group admin to make you a leader so you can plan programs.")); return; }
   const org = S.orgs.find((o) => o.id === orgId);
   let kind = ev?.kind || "Sunday Feast";
-  const title = inp({ required: true, value: ev?.title || "" });
+  const title = inp({ value: ev?.title || "", placeholder: "Optional: we'll use the type and date" });
   const local = ev?.starts_at ? new Date(new Date(ev.starts_at).getTime() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 16) : "";
   const when = h("input", { type: "datetime-local", value: local });
   const hours = inp({ type: "number", min: 0.5, step: 0.5, value: ev?.hours ?? 3 });
   const venue = inp({ value: ev?.venue || "", placeholder: "Temple hall, park pavilion, home" }), address = inp({ value: ev?.address || "" }), city = inp({ value: ev?.city || org?.city || "", placeholder: "City, State" });
-  const expected = inp({ type: "number", min: 1, value: ev?.expected ?? 50 }), kids = inp({ type: "number", min: 0, max: 100, value: ev?.kids_pct ?? 15 });
+  const expected = inp({ type: "number", min: 0, value: ev?.expected ?? "", placeholder: "Optional" }), kids = inp({ type: "number", min: 0, max: 100, value: ev?.kids_pct ?? 15 });
   const setting = sel([["urban", "City (good transit)"], ["suburban", "Suburban"], ["rural", "Rural (most people drive)"]], ev?.setting || "suburban");
   const vis = sel([["public", "Public: on the festival calendar"], ["unlisted", "Unlisted: anyone with the link"], ["members", "Members of the group"], ["private", "Private: leaders only"]], ev?.visibility || "members");
   const desc = h("textarea", { placeholder: "What guests should know: program schedule, what to bring, dress, parking.", value: ev?.description || "" });
   const hot = h("input", { type: "checkbox", checked: ev?.settings?.hot || null });
+  const onNow = partsOn(ev);
+  const partBoxes = PARTS.map(([k, l, d]) => [k, h("input", { type: "checkbox", checked: onNow.includes(k) || null })]);
+  const partsField = h("div", { class: "stack", style: "gap:6px" }, PARTS.map(([k, l, d], i) => h("label", { class: "check" }, partBoxes[i][1], h("span", {}, h("strong", { text: l }), h("span", { class: "note", text: " · " + d })))),
+    h("div", { class: "row", style: "gap:6px" }, h("button", { type: "button", class: "btn ghost small", onclick: () => partBoxes.forEach(([, b]) => (b.checked = true)) }, "All"), h("button", { type: "button", class: "btn ghost small", onclick: () => partBoxes.forEach(([, b]) => (b.checked = false)) }, "None")));
+  const chosenParts = () => partBoxes.filter(([, b]) => b.checked).map(([k]) => k);
   const draftKey = "fs_draft_event_" + orgId;
   const F = { title, when, hours, venue, address, city, expected, kids, setting, vis, desc };
   let restored = false;
@@ -1018,24 +1026,105 @@ async function renderEventForm(orgId, ev) {
       const btn = e.submitter; if (btn) btn.disabled = true;
       try {
         const g = (!editing || city.value !== ev.city) ? await geocode(city.value).catch(() => null) : null;
-        const row = { org_id: orgId, kind, title: title.value.trim(), starts_at: when.value ? new Date(when.value).toISOString() : null, hours: num(hours.value) || 3, venue: venue.value.trim() || null, address: address.value.trim() || null, city: city.value.trim() || null, expected: Math.round(num(expected.value)), kids_pct: Math.round(num(kids.value)), setting: setting.value, visibility: vis.value, description: desc.value.trim() || null, fasting: FASTING[kind] || null, settings: { ...(ev?.settings || {}), hot: hot.checked }, ...(g ? { lat: g.lat, lng: g.lng } : {}) };
+        const autoTitle = kind + (when.value ? " · " + new Date(when.value).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "");
+        const parts = chosenParts();
+        const row = { org_id: orgId, kind, title: title.value.trim() || autoTitle, starts_at: when.value ? new Date(when.value).toISOString() : null, hours: num(hours.value) || 3, venue: venue.value.trim() || null, address: address.value.trim() || null, city: city.value.trim() || null, expected: Math.max(0, Math.round(num(expected.value))), kids_pct: Math.round(num(kids.value)), setting: setting.value, visibility: vis.value, description: desc.value.trim() || null, fasting: FASTING[kind] || null, settings: { ...(ev?.settings || {}), hot: hot.checked, parts }, ...(g ? { lat: g.lat, lng: g.lng } : {}) };
         if (editing) { await run(sb.from("events").update(row).eq("id", ev.id)); toast("Saved"); go("#/event/" + ev.id); return; }
         const made = await run(sb.from("events").insert(row).select().single());
-        await run(sb.from("tasks").insert(starterTasks(made)));
-        await run(sb.from("teams").insert(starterTeams(made)));
+        if (parts.includes("tasks")) await run(sb.from("tasks").insert(starterTasks(made)));
+        if (parts.includes("teams")) await run(sb.from("teams").insert(starterTeams(made)));
         try { localStorage.removeItem(draftKey); } catch {}
         toast("Program created with a starter checklist and teams"); go("#/event/" + made.id);
       } catch (er) { oops(er); } finally { if (btn) btn.disabled = false; }
     } },
       h("fieldset", { class: "panel" }, h("legend", { text: "1. What kind of program?" }), kindBox),
-      h("fieldset", { class: "panel" }, h("legend", { text: "2. When and where" }), field("Title", title), h("div", { class: "two" }, field("Starts", when), field("Hours long", hours)),
+      h("fieldset", { class: "panel" }, h("legend", { text: "2. When and where (all optional)" }), field("Title", title), h("div", { class: "two" }, field("Starts", when), field("Hours long", hours)),
         h("div", { class: "two" }, field("Venue", venue), field("Address", address), field("City", city)),
         h("div", { class: "row" }, h("button", { type: "button", class: "btn ghost", onclick: () => checkDate().catch(oops) }, "Check date, clashes and weather")), checkOut),
-      h("fieldset", { class: "panel" }, h("legend", { text: "3. How many people?" }), h("div", { class: "two" }, field("Expected guests", expected), field("Children (%)", kids), field("Setting", setting)),
+      h("fieldset", { class: "panel" }, h("legend", { text: "3. How many people? (optional)" }), h("div", { class: "two" }, field("Expected guests", expected), field("Children (%)", kids), field("Setting", setting)),
         h("label", { class: "check" }, hot, "Hot weather or outdoors in summer (more water)"), preview),
-      h("fieldset", { class: "panel" }, h("legend", { text: "4. Who can see it?" }), field("Visibility", vis), field("Description for guests", desc)),
+      h("fieldset", { class: "panel" }, h("legend", { text: "4. What does this program need?" }), h("p", { class: "note", text: "Everything is optional. Switch on only the parts you want; you can change this any time with Edit program." }), partsField),
+      h("fieldset", { class: "panel" }, h("legend", { text: "5. Who can see it?" }), field("Visibility", vis), field("Description for guests", desc)),
       h("div", { class: "row" }, h("button", { class: "btn primary", type: "submit" }, editing ? "Save changes" : "Create program"), h("a", { class: "btn ghost", href: editing ? "#/event/" + ev.id : "#/org/" + orgId }, "Cancel"))));
 }
+// ---------- program parts, readiness lights and progress ----------
+// Every part is optional. A program only shows the parts its organizers switch on.
+const PARTS = [
+  ["prasadam", "Prasadam", "Menu, recipes and quantities"],
+  ["tasks", "Checklist", "Jobs to do before and on the day"],
+  ["teams", "Teams", "Team leaders, assistants and volunteers"],
+  ["equipment", "Equipment and venue", "Sound, stage, venue, tents, rentals"],
+  ["guests", "Guests and RSVPs", "Guest page, replies, check-in"],
+  ["chat", "Chat", "Messages for the organizing team"],
+  ["saved", "Saved", "Links, notes and files"],
+];
+const PART_KEYS = PARTS.map(([k]) => k);
+const partsOn = (ev) => Array.isArray(ev?.settings?.parts) ? ev.settings.parts.filter((k) => PART_KEYS.includes(k)) : PART_KEYS;
+const TRACKED = [["details", "Date, place and headcount", "settings"], ["prasadam", "Prasadam", "prasadam"], ["tasks", "Checklist", "tasks"], ["teams", "Teams", "teams"], ["equipment", "Equipment and venue", "equipment"], ["guests", "Guests and RSVPs", "guests"]];
+async function loadStatus(evs) {
+  const ids = evs.map((e) => e.id); const out = {};
+  if (!ids.length) return out;
+  const get = (q) => run(q).catch(() => []);
+  const [menu, tasks, teams, eq, rs] = await Promise.all([
+    get(sb.from("menu_items").select("event_id").in("event_id", ids)),
+    get(sb.from("tasks").select("event_id,done").in("event_id", ids)),
+    get(sb.from("teams").select("event_id,leader_name,leader_id").in("event_id", ids)),
+    get(sb.from("event_equipment").select("event_id,status").in("event_id", ids)),
+    get(sb.from("rsvps").select("event_id,adults,kids,status").in("event_id", ids)),
+  ]);
+  for (const e of evs) {
+    const by = (l) => l.filter((x) => x.event_id === e.id);
+    const t = by(tasks), tm = by(teams), q = by(eq).filter((x) => x.status !== "cancelled"), r = by(rs).filter((x) => (x.status || "going") === "going");
+    out[e.id] = { status: partStatus(e, { menu: by(menu).length, tasksDone: t.filter((x) => x.done).length, tasksTotal: t.length, teamsLed: tm.filter((x) => x.leader_name || x.leader_id).length, teamsTotal: tm.length,
+      eqIn: q.filter((x) => ["booked", "picked up", "set up", "returned"].includes(x.status)).length, eqTotal: q.length, going: r.reduce((a, x) => a + num(x.adults) + num(x.kids), 0) }) };
+  }
+  return out;
+}
+function partStatus(ev, d) {
+  const on = partsOn(ev), ready = ev.settings?.ready || {};
+  const days = ev.starts_at ? (new Date(ev.starts_at).getTime() - Date.now()) / 864e5 : null;
+  const soon = days != null && days <= 14, verySoon = days != null && days <= 7;
+  const rows = [];
+  for (const [k, label, tab] of TRACKED) {
+    if (k !== "details" && !on.includes(k)) continue;
+    let pct = 0, text = "";
+    if (k === "details") {
+      const miss = [!ev.starts_at && "date", !(ev.venue || ev.address) && "place", !(num(ev.expected) > 0) && "headcount"].filter(Boolean);
+      pct = (3 - miss.length) / 3; text = miss.length ? "Missing: " + miss.join(", ") : "All set";
+    } else if (k === "prasadam") { pct = d.menu ? 0.75 : 0; text = d.menu ? `${d.menu} dish${d.menu > 1 ? "es" : ""} on the menu. Tick Ready when cooks and shopping are sorted.` : "No menu yet"; }
+    else if (k === "tasks") { pct = d.tasksTotal ? d.tasksDone / d.tasksTotal : 0; text = d.tasksTotal ? `${d.tasksDone} of ${d.tasksTotal} done` : "No checklist items yet"; }
+    else if (k === "teams") { pct = d.teamsTotal ? d.teamsLed / d.teamsTotal : 0; text = d.teamsTotal ? `${d.teamsLed} of ${d.teamsTotal} teams have a leader` : "No teams yet"; }
+    else if (k === "equipment") { pct = d.eqTotal ? d.eqIn / d.eqTotal : 0; text = d.eqTotal ? `${d.eqIn} of ${d.eqTotal} items booked or in hand` : "Nothing listed yet"; }
+    else if (k === "guests") { const exp = num(ev.expected); pct = exp ? Math.min(1, d.going / exp) : (d.going ? 1 : 0); text = `${fmtN(d.going)} coming${exp ? ` of ${fmtN(exp)} expected` : ""}`; }
+    if (ready[k]) pct = 1;
+    const light = pct >= 1 ? "green" : (pct === 0 && soon) || (verySoon && pct < 0.5) ? "red" : pct > 0 ? "amber" : "grey";
+    rows.push({ k, label, tab, pct, text: ready[k] && k !== "details" ? "Marked ready" + (text ? " · " + text : "") : text, light, ready: !!ready[k] });
+  }
+  const pct = rows.length ? rows.reduce((a, r) => a + r.pct, 0) / rows.length : 0;
+  return { rows, pct, attention: rows.filter((r) => r.light === "red").length, todo: rows.filter((r) => r.light !== "green").length };
+}
+const LIGHT = { green: ["Ready", "var(--green)"], amber: ["In progress", "var(--gold)"], red: ["Needs attention", "var(--red)"], grey: ["Not started", "var(--soft)"] };
+const bar = (pct, color, big) => h("div", { class: "bar" + (big ? " big" : ""), role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.round(pct * 100) }, h("span", { style: `width:${Math.round(pct * 100)}%;background:${color}` }));
+const overallColor = (st) => st.attention ? "var(--red)" : st.pct >= 1 ? "var(--green)" : "var(--gold)";
+function statusPanel(ev, st, lead) {
+  const toggle = async (k, on) => {
+    const ready = { ...(ev.settings?.ready || {}), [k]: on };
+    try { await run(sb.from("events").update({ settings: { ...(ev.settings || {}), ready } }).eq("id", ev.id)); toast(on ? "Marked ready" : "Ready mark removed"); render(); } catch (e) { oops(e); }
+  };
+  const summary = st.pct >= 1 ? "Everything is ready." : st.attention ? `${st.attention} part${st.attention > 1 ? "s need" : " needs"} attention.` : `${st.todo} part${st.todo > 1 ? "s" : ""} still in progress.`;
+  return h("div", { class: "panel" },
+    h("div", { class: "spread" }, h("h2", { text: "Program status" }), h("strong", { style: "font-size:22px", text: Math.round(st.pct * 100) + "% ready" })),
+    bar(st.pct, overallColor(st), true), h("p", { class: "note", text: summary + (lead ? " Tick Ready when a part is fully sorted." : "") }),
+    h("ul", { class: "status-list" }, st.rows.map((r) => h("li", {},
+      h("span", { class: "light", style: `background:${LIGHT[r.light][1]}`, title: LIGHT[r.light][0] }),
+      h("div", { class: "grow" }, h("div", { class: "spread" }, h("a", { href: `#/event/${ev.id}/${r.tab}`, text: r.label }), h("span", { class: "note", text: LIGHT[r.light][0] })), bar(r.pct, LIGHT[r.light][1]), h("span", { class: "note", text: r.text })),
+      lead && r.k !== "details" ? h("label", { class: "check", style: "font-size:14px;white-space:nowrap" }, h("input", { type: "checkbox", checked: r.ready || null, onchange: (e) => toggle(r.k, e.target.checked) }), "Ready") : null))));
+}
+const cardStatus = (e) => {
+  const st = S.status?.[e.id]?.status; if (!st) return null;
+  return h("div", { class: "stack", style: "gap:4px" }, bar(st.pct, overallColor(st)), h("span", { class: "note", text: `${Math.round(st.pct * 100)}% ready${st.attention ? ` · ${st.attention} need${st.attention > 1 ? "" : "s"} attention` : st.pct < 1 ? ` · ${st.todo} in progress` : ""}` }));
+};
+
 const stat = (b, s) => h("div", { class: "stat" }, h("b", { text: String(b) }), h("span", { text: s }));
 
 async function renderEvent(id, tab) {
@@ -1043,7 +1132,8 @@ async function renderEvent(id, tab) {
   if (!ev) { app.replaceChildren(h("div", { class: "pad" }, empty("This program isn't open to you", "It may be for members only, or it was deleted. Ask the organizer for an invite link to their group.", h("a", { class: "btn primary", href: "#/" }, "Go home")))); return; }
   const org = S.orgs.find((o) => o.id === ev.org_id);
   const lead = isLeader(ev.org_id);
-  const tabs = [["plan", "Plan"], ["prasadam", "Prasadam"], ["tasks", "Checklist"], ["teams", "Teams"], ["equipment", "Equipment"], ["guests", "Guests"], ["chat", "Chat"], ["saved", "Saved"]];
+  const on = partsOn(ev);
+  const tabs = [["plan", "Plan"], ...[["prasadam", "Prasadam"], ["tasks", "Checklist"], ["teams", "Teams"], ["equipment", "Equipment"], ["guests", "Guests"], ["chat", "Chat"], ["saved", "Saved"]].filter(([k]) => on.includes(k))];
   if (lead) tabs.push(["settings", "Edit"]);
   const body = h("div", { class: "stack" });
   app.replaceChildren(
@@ -1077,6 +1167,8 @@ async function renderEvent(id, tab) {
 const guestLink = (ev) => `${C.siteUrl || location.origin}/#/e/${ev.slug}`;
 
 async function eventPlan(ev, body, lead) {
+  const st = (await loadStatus([ev]))[ev.id];
+  if (st) body.append(statusPanel(ev, st.status, lead));
   const c = calc(ev);
   const [tasks, rsvps] = await Promise.all([run(sb.from("tasks").select("id,done").eq("event_id", ev.id)), run(sb.from("rsvps").select("adults,kids,status,checked_in,created_at").eq("event_id", ev.id))]);
   const done = tasks.filter((t) => t.done).length;
