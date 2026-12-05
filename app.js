@@ -500,11 +500,34 @@ function rsvpHome(evs, rs, gq) {
   S.live.push(ch);
   return sec;
 }
+// Archive, restore and delete a program from anywhere (dashboard, group page, archive).
+async function setArchived(ev, on) {
+  try { await run(sb.from("events").update({ archived_at: on ? new Date().toISOString() : null }).eq("id", ev.id)); toast(on ? `"${ev.title}" moved to the archive` : `"${ev.title}" is back in active programs`); render(); }
+  catch (e) { oops(e); }
+}
+async function deleteEvent(ev, after) {
+  if (!confirm(`Delete "${ev.title}" for good?\n\nIts checklist, teams, menu, RSVPs and chat will be removed and can't be brought back.\n\nTip: choose Cancel and use Archive instead to keep it for next year.`)) return;
+  try {
+    const gone = await run(sb.from("events").delete().eq("id", ev.id).select("id"));
+    if (!gone.length) { toast("Only a group admin can delete programs. You can archive it instead."); return; }
+    toast(`"${ev.title}" deleted`); after ? after() : render();
+  } catch (e) { oops(e); }
+}
+const programActions = (e) => {
+  if (!isLeader(e.org_id)) return null;
+  const stop = (fn) => (x) => { x.preventDefault(); x.stopPropagation(); fn(); };
+  return h("div", { class: "row", style: "gap:6px;margin-top:4px" },
+    e.archived_at
+      ? h("button", { class: "btn ghost small", onclick: stop(() => setArchived(e, false)) }, "Restore")
+      : h("button", { class: "btn ghost small", onclick: stop(() => setArchived(e, true)) }, "Archive"),
+    myRole(e.org_id) === "admin" ? h("button", { class: "btn ghost small danger", onclick: stop(() => deleteEvent(e)) }, "Delete") : null);
+};
 const eventCard = (e) => {
   const org = S.orgs.find((o) => o.id === e.org_id);
-  return h("a", { class: "card", href: "#/event/" + e.id }, h("span", { class: "kick", text: e.kind }), h("h3", { text: e.title }),
+  return h("div", { class: "card" }, h("span", { class: "kick", text: e.kind }), h("a", { href: "#/event/" + e.id, style: "text-decoration:none;color:inherit" }, h("h3", { text: e.title })),
     h("span", { class: "note", text: `${fmtDate(e.starts_at)}${e.starts_at ? " · " + fmtTime(e.starts_at) : ""}` }), h("span", { class: "note", text: [e.venue || e.city, org?.name].filter(Boolean).join(" · ") }),
-    h("div", { class: "row" }, h("span", { class: "badge sky", text: `${num(e.expected)} expected` }), S.rsvpCount?.[e.id] != null ? h("span", { class: "badge ok", text: `${S.rsvpCount[e.id]} RSVP going` }) : null, h("span", { class: "badge", text: e.visibility })));
+    h("div", { class: "row" }, h("span", { class: "badge sky", text: `${num(e.expected)} expected` }), S.rsvpCount?.[e.id] != null ? h("span", { class: "badge ok", text: `${S.rsvpCount[e.id]} RSVP going` }) : null, h("span", { class: "badge", text: e.visibility })),
+    h("div", { class: "row", style: "gap:6px" }, h("a", { class: "btn primary small", href: "#/event/" + e.id }, "Open"), programActions(e)));
 };
 function joinBox() {
   const code = inp({ placeholder: "Invite code", "aria-label": "Invite code", style: "width:150px;text-transform:uppercase" });
@@ -790,11 +813,11 @@ async function renderEvent(id, tab) {
     app.append(h("div", { class: "panel", style: "margin-top:18px" }, h("h2", { text: "Archive and files" }),
       h("p", { class: "note", text: ev.archived_at ? "This program is in the archive." : "Archive the program when it's over. It stays searchable in the group's Archive and can be reused next year." }),
       h("div", { class: "row" },
-        h("button", { class: "btn ghost", onclick: async () => { try { await run(sb.from("events").update({ archived_at: ev.archived_at ? null : new Date().toISOString() }).eq("id", ev.id)); toast(ev.archived_at ? "Back in active programs" : "Archived"); render(); } catch (e) { oops(e); } } }, ev.archived_at ? "Move out of archive" : "Archive program"),
+        h("button", { class: "btn ghost", onclick: () => setArchived(ev, !ev.archived_at) }, ev.archived_at ? "Move out of archive" : "Archive program"),
         h("button", { class: "btn ghost", onclick: () => exportEvent(ev).catch(oops) }, "Download festival file"),
         h("button", { class: "btn ghost", onclick: () => reuseEvent(ev).catch(oops) }, "Reuse as template"))));
     app.append(h("div", { class: "panel", style: "margin-top:18px" }, h("h2", { text: "Delete program" }), h("p", { class: "note", text: "Removes the program with its checklist, teams, menu, RSVPs and chat. This cannot be undone." }),
-      h("button", { class: "btn ghost danger", onclick: async () => { if (!confirm(`Delete "${ev.title}" and everything in it? This cannot be undone.`)) return; try { await run(sb.from("events").delete().eq("id", ev.id)); toast("Deleted"); go("#/org/" + ev.org_id); } catch (e) { oops(e); } } }, "Delete program")));
+      h("button", { class: "btn ghost danger", onclick: () => deleteEvent(ev, () => go("#/org/" + ev.org_id)) }, "Delete program")));
   }
 }
 const guestLink = (ev) => `${C.siteUrl || location.origin}/#/e/${ev.slug}`;
@@ -1594,7 +1617,7 @@ async function archiveList(body, orgIds) {
     grid.replaceChildren(...(l.length ? l.map((e) => h("div", { class: "card" }, h("span", { class: "kick", text: `${e.kind} · ${e.starts_at ? new Date(e.starts_at).getFullYear() : "No date"}` }), h("h3", { text: e.title }),
       h("span", { class: "note", text: [fmtDate(e.starts_at), e.city, `${num(e.expected)} expected`].filter(Boolean).join(" · ") }), e.archived_at ? h("span", { class: "badge", text: "Archived" }) : h("span", { class: "badge sky", text: "Past" }),
       h("div", { class: "row" }, h("a", { class: "btn ghost small", href: "#/event/" + e.id }, "Open"), h("button", { class: "btn ghost small", onclick: () => exportEvent(e).catch(oops) }, "Download file"),
-        isLeader(e.org_id) ? h("button", { class: "btn ghost small", onclick: () => reuseEvent(e).catch(oops) }, "Reuse") : null))) : [h("p", { class: "note", text: past.length ? "Nothing matches." : "Past and archived programs will appear here." })]));
+        isLeader(e.org_id) ? h("button", { class: "btn ghost small", onclick: () => reuseEvent(e).catch(oops) }, "Reuse") : null, programActions(e)))) : [h("p", { class: "note", text: past.length ? "Nothing matches." : "Past and archived programs will appear here." })]));
   };
   q.oninput = draw; draw();
   body.append(h("div", { class: "spread" }, h("h2", { text: "Archive" }), h("div", { class: "row" }, h("div", { style: "width:min(260px,100%)" }, q), h("a", { class: "btn ghost", href: "#/archive-file" }, "Open a festival file"))),
