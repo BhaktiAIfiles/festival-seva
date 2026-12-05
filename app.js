@@ -519,6 +519,7 @@ const programActions = (e) => {
   if (!isLeader(e.org_id)) return null;
   const stop = (fn) => (x) => { x.preventDefault(); x.stopPropagation(); fn(); };
   return h("div", { class: "row", style: "gap:6px;margin-top:4px" },
+    h("a", { class: "btn ghost small", href: `#/event/${e.id}/settings` }, "Edit"),
     e.archived_at
       ? h("button", { class: "btn ghost small", onclick: stop(() => setArchived(e, false)) }, "Restore")
       : h("button", { class: "btn ghost small", onclick: stop(() => setArchived(e, true)) }, "Archive"),
@@ -764,7 +765,7 @@ async function equipGuidePanel(ev, body, lead, have) {
   const keep = async () => { draw(); if (lead) try { await run(sb.from("events").update({ settings: { ...(ev.settings || {}), equip: opts() } }).eq("id", ev.id)); ev.settings = { ...(ev.settings || {}), equip: opts() }; } catch {} };
   [place, seating].forEach((x) => x.addEventListener("change", keep)); performers.addEventListener("change", keep); performers.addEventListener("input", draw);
   draw();
-  body.append(h("div", { class: "panel" }, h("h2", { text: "What you'll need" }), h("p", { class: "note", text: `Based on ${fmtN(num(ev.expected))} people expected. Change the program's headcount in Settings.` }),
+  body.append(h("div", { class: "panel" }, h("h2", { text: "What you'll need" }), h("p", { class: "note", text: `Based on ${fmtN(num(ev.expected))} people expected. Change the headcount with Edit program.` }),
     h("div", { class: "row", style: "gap:10px;flex-wrap:wrap;margin-bottom:10px" }, field("Where", place), field("Seating", seating), field("People on stage", performers)), out));
 }
 function bookingCard(b, ev, lead, org) {
@@ -1043,11 +1044,15 @@ async function renderEvent(id, tab) {
   const org = S.orgs.find((o) => o.id === ev.org_id);
   const lead = isLeader(ev.org_id);
   const tabs = [["plan", "Plan"], ["prasadam", "Prasadam"], ["tasks", "Checklist"], ["teams", "Teams"], ["equipment", "Equipment"], ["guests", "Guests"], ["chat", "Chat"], ["saved", "Saved"]];
-  if (lead) tabs.push(["settings", "Settings"]);
+  if (lead) tabs.push(["settings", "Edit"]);
   const body = h("div", { class: "stack" });
   app.replaceChildren(
     h("div", { class: "head" }, h("span", { class: "kick" }, h("a", { href: "#/org/" + ev.org_id, text: org?.name || "Group" }), ` · ${ev.kind}`), h("h1", { text: ev.title }),
-      h("p", { class: "note", text: [fmtDate(ev.starts_at) + (ev.starts_at ? " · " + fmtTime(ev.starts_at) : ""), ev.venue, ev.city].filter(Boolean).join(" · ") })),
+      h("p", { class: "note", text: [fmtDate(ev.starts_at) + (ev.starts_at ? " · " + fmtTime(ev.starts_at) : ""), ev.venue, ev.city].filter(Boolean).join(" · ") }),
+      lead ? h("div", { class: "row noprint", style: "gap:6px;margin-top:6px" },
+        tab === "settings" ? null : h("a", { class: "btn primary small", href: `#/event/${id}/settings` }, "Edit program"),
+        h("button", { class: "btn ghost small", onclick: () => setArchived(ev, !ev.archived_at) }, ev.archived_at ? "Restore from archive" : "Archive"),
+        myRole(ev.org_id) === "admin" ? h("button", { class: "btn ghost small danger", onclick: () => deleteEvent(ev, () => go("#/org/" + ev.org_id)) }, "Delete") : null) : null),
     h("nav", { class: "tabs", "aria-label": "Program sections" }, tabs.map(([k, l]) => h("a", { href: `#/event/${id}/${k}`, "aria-current": k === tab ? "page" : "false" }, l))), body);
   if (tab === "plan") await eventPlan(ev, body, lead);
   if (tab === "prasadam") await eventPrasadam(ev, body, lead);
