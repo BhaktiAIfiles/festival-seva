@@ -148,3 +148,4 @@ textarea{min-height:90px;resize:vertical}
 tr.past td,li.past{color:var(--soft)}
 .foot a{display:inline-flex;align-items:center;min-height:44px;padding:0 8px}
 .foot span{display:flex;flex-wrap:wrap;align-items:center}
+.list a,.panel ul a{display:inline-flex;align-items:center;min-height:44px}

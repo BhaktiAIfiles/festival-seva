@@ -24,7 +24,7 @@ services:
     name: Permissions-Policy
     value: camera=(), microphone=(), geolocation=(self), payment=()
   - path: /*
-    name: Content-Security-Policy-Report-Only
+    name: Content-Security-Policy
     value: "default-src 'self'; script-src 'self' https://esm.sh https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https://pygzpzjpulkqdrogxfsy.supabase.co wss://pygzpzjpulkqdrogxfsy.supabase.co https://esm.sh https://accounts.google.com/gsi/ https://geocoding-api.open-meteo.com https://api.open-meteo.com https://date.nager.at https://overpass-api.de https://maps.mail.ru https://overpass.private.coffee; frame-src https://accounts.google.com/gsi/; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; worker-src 'self'; manifest-src 'self'"
   domains:
   - festival.launchfield.app
