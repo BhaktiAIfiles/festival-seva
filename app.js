@@ -455,12 +455,14 @@ async function renderHome() {
     run(sb.from("rsvps").select("id,event_id,name,adults,kids,status,checked_in,created_at").in("event_id", upIds).order("created_at", { ascending: false })),
     run(sb.from("guest_questions").select("id,event_id,answer").in("event_id", upIds).is("answer", null)),
   ]) : [[], []];
+  const due = await rentalsDue();
   S.rsvpCount = {};
   for (const e of upcoming) S.rsvpCount[e.id] = rsvpTotals(rs.filter((r) => r.event_id === e.id)).going;
   app.replaceChildren(
     h("div", { class: "head" }, h("h1", { text: `Hare Krishna${name ? ", " + name.split(" ")[0] : ""}` }), h("p", { class: "sub", text: "Your groups and coming programs." })),
     !S.orgs.length ? empty("Start with your group", "A group is your temple, centre or Bhakti Vriksha. Create one, or join with an invite code from your organizer.", h("a", { class: "btn primary", href: "#/org-new" }, "Create a group"), joinBox()) :
     h("div", { class: "stack" },
+      due,
       upcoming.length ? rsvpHome(upcoming.slice(0, 6), rs, gq) : null,
       h("section", { class: "stack" }, h("div", { class: "spread" }, h("h2", { text: "Coming up" }), S.orgs.some((o) => isLeader(o.id)) ? h("a", { class: "btn primary", href: "#/event-new/" + (S.orgs.find((o) => isLeader(o.id))).id }, "+ New program") : null),
         upcoming.length ? h("div", { class: "grid" }, upcoming.map(eventCard)) : h("p", { class: "note", text: "No programs planned yet." })),
@@ -557,7 +559,7 @@ async function renderOrg(id, tab) {
   const org = await run(sb.from("orgs").select("*").eq("id", id).maybeSingle());
   if (!org) { app.replaceChildren(h("div", { class: "pad" }, empty("This group isn't open to you yet", "You may not be a member. Ask the group's admin for an invite link, or check that you're signed in with the right account.", h("a", { class: "btn primary", href: "#/" }, "Go home")))); return; }
   const lead = isLeader(id), admin = myRole(id) === "admin";
-  const tabs = [["events", "Programs"], ["people", "People"], ["chat", "Chat"], ["give", "Donations"], ["suppliers", "Suppliers"], ["garlands", "Garlands"], ["saved", "Saved"], ["archive", "Archive"]];
+  const tabs = [["events", "Programs"], ["people", "People"], ["chat", "Chat"], ["give", "Donations"], ["equipment", "Equipment and rentals"], ["suppliers", "Suppliers"], ["garlands", "Garlands"], ["saved", "Saved"], ["archive", "Archive"]];
   const body = h("div", { class: "stack" });
   app.replaceChildren(
     h("div", { class: "head" }, h("span", { class: "kick", text: org.tradition }), h("h1", { text: org.name }), org.city ? h("p", { class: "note", text: org.city }) : null),
@@ -570,6 +572,7 @@ async function renderOrg(id, tab) {
   if (tab === "people") await orgPeople(org, body, admin);
   if (tab === "chat") body.append(await chatView({ orgId: id, eventId: null, title: "Group chat" }));
   if (tab === "give") await giveEditor(org, body, admin);
+  if (tab === "equipment") await equipmentView(org, body, lead);
   if (tab === "suppliers") await suppliersView(org, body);
   if (tab === "garlands") await garlandsView(org, body);
   if (tab === "saved") await savedList(body, { org_id: id });
@@ -686,6 +689,251 @@ function supForm(org, preset) {
   } }, h("h3", { text: "Add a supplier" }), h("div", { class: "two" }, field("Name", f.name), field("Category", f.category), field("Contact person", f.contact), field("Phone", f.phone), field("Email", f.email), field("Website or order link", f.url), field("City", f.city)), field("Notes", f.notes), h("button", { class: "btn primary", type: "submit" }, "Save supplier"));
 }
 
+// ---------- equipment, venues and rentals ----------
+const EQ_CATS = ["Sound and PA", "Stage", "Venue", "Tents and canopies", "Lighting", "Seating and tables", "Kitchen", "Power and cables", "Decoration", "Transport", "Other"];
+const EQ_STATUS = [["needed", "Needed"], ["requested", "Asked for a quote"], ["booked", "Booked"], ["picked up", "Picked up or delivered"], ["set up", "Set up"], ["returned", "Returned"], ["cancelled", "Cancelled"]];
+const EQ_SRC = { owned: "Ours", hire: "Hired", borrowed: "Borrowed" };
+const money = (n) => n == null || n === "" ? "" : "$" + num(n).toLocaleString(undefined, { minimumFractionDigits: num(n) % 1 ? 2 : 0, maximumFractionDigits: 2 });
+const toLocalDT = (iso) => iso ? new Date(new Date(iso).getTime() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 16) : "";
+const fromLocalDT = (v) => v ? new Date(v).toISOString() : null;
+const whenShort = (iso) => iso ? `${fmtDate(iso, { weekday: "short", month: "short", day: "numeric" })} ${fmtTime(iso)}` : "";
+const outNow = (b) => b.ownership !== "owned" && ["booked", "picked up", "set up"].includes(b.status);
+const overdue = (b) => outNow(b) && b.return_by && new Date(b.return_by).getTime() < Date.now();
+const val = (el) => (el.type === "checkbox" ? el.checked : el.value.trim() || null);
+
+// Starting guide from headcount, place and performers. Sources: common event-rental and live-sound rules of thumb.
+function equipGuide(N, o) {
+  const outdoor = o.place === "outdoor";
+  const watts = Math.max(200, Math.ceil((N * (outdoor ? 5 : 2.5)) / 50) * 50);
+  const speakers = Math.max(2, 2 * Math.ceil(watts / 2000));
+  const subs = outdoor || watts >= 1500 ? Math.max(1, Math.ceil(speakers / 3)) : 0;
+  const perf = Math.max(1, num(o.performers) || 6);
+  const mics = 2 + Math.ceil(perf / 2);
+  const channels = [4, 8, 12, 16, 24, 32].find((c) => c >= mics + 2) || 32;
+  const monitors = perf >= 4 ? (perf >= 10 ? 2 : 1) : 0;
+  const stageArea = Math.max(64, perf * 18);
+  const stage = [[8, 8], [8, 12], [12, 16], [16, 20], [20, 24], [24, 32], [32, 40]].find(([a, b]) => a * b >= stageArea) || [32, 40];
+  const perPerson = o.seating === "banquet" ? 11 : o.seating === "chairs" ? 9 : 7;
+  const buffets = Math.max(1, Math.ceil(N / 100));
+  const space = Math.ceil((N * perPerson + stage[0] * stage[1] + buffets * 80) / 50) * 50;
+  const tentW = space <= 800 ? 20 : space <= 2400 ? 30 : 40;
+  const tentL = Math.ceil(space / tentW / 10) * 10;
+  const chairs = o.seating === "floor" ? Math.ceil(N * 0.15) : N;
+  const tables = o.seating === "banquet" ? Math.ceil(N / 8) : 0;
+  return { outdoor, watts, speakers, subs, mics, channels, monitors, stage, stageArea, perPerson, space, tentW, tentL, chairs, tables, buffets, perf, tech: outdoor || N >= 150 };
+}
+function guideItems(g, o) {
+  const it = [
+    ["Sound and PA", "Powered PA speakers with stands", g.speakers, `About ${fmtN(g.watts)} watts in total (continuous, not peak)`],
+    g.subs ? ["Sound and PA", "Subwoofer", g.subs, "For mridanga and kirtan fullness outdoors or in big rooms"] : null,
+    ["Sound and PA", "Mixer", 1, `At least ${g.channels} channels`],
+    ["Sound and PA", "Microphones with stands and cables", g.mics, "Lead singer, mridanga, speaker and backup"],
+    g.monitors ? ["Sound and PA", "Stage monitor speaker", g.monitors, "So the kirtan party can hear itself"] : null,
+    ["Stage", "Stage or riser", 1, `About ${g.stage[0]} by ${g.stage[1]} ft`],
+    ["Seating and tables", "Chairs", g.chairs, o.seating === "floor" ? "For elders and guests who can't sit on the floor" : "One per guest"],
+    g.tables ? ["Seating and tables", "Round tables (seat 8)", g.tables, ""] : null,
+    ["Seating and tables", "Buffet or serving tables", g.buffets, "One serving line for about every 100 guests"],
+    g.outdoor ? ["Tents and canopies", "Tent", 1, `About ${g.tentW} by ${g.tentL} ft (${fmtN(g.space)} sq ft)`] : null,
+    ["Power and cables", "Extension cords and power strips", 2, "Heavy-duty, taped down where people walk"],
+  ];
+  return it.filter(Boolean);
+}
+async function equipGuidePanel(ev, body, lead, have) {
+  const saved = ev.settings?.equip || {};
+  const place = sel([["indoor", "Indoors"], ["outdoor", "Outdoors"]], saved.place || "indoor", { "aria-label": "Indoors or outdoors" });
+  const seating = sel([["floor", "On the floor"], ["chairs", "Chairs in rows"], ["banquet", "At tables"]], saved.seating || "floor", { "aria-label": "Seating" });
+  const performers = inp({ type: "number", min: 1, max: 200, value: saved.performers || 6, style: "width:90px", "aria-label": "Kirtan party and speakers on stage" });
+  const out = h("div", { class: "stack" });
+  const opts = () => ({ place: place.value, seating: seating.value, performers: performers.value });
+  const draw = () => {
+    const N = Math.max(1, num(ev.expected)); const g = equipGuide(N, opts());
+    out.replaceChildren(
+      h("div", { class: "stats" }, stat(fmtN(g.watts) + " W", "sound system power"), stat(g.speakers + (g.subs ? " + " + g.subs : ""), g.subs ? "speakers + subwoofer" : "speakers"), stat(g.mics, "microphones"), stat(`${g.stage[0]}×${g.stage[1]} ft`, "stage"), stat(fmtN(g.space), "sq ft of space"), stat(fmtN(g.chairs), "chairs")),
+      h("ul", { class: "note", style: "margin:0;padding-left:18px" },
+        h("li", { text: `Sound: about ${g.outdoor ? 5 : 2.5} watts per person ${g.outdoor ? "outdoors" : "indoors"}. Kirtan carries further than speech, so keep a little extra.` }),
+        h("li", { text: `Mixer with at least ${g.channels} channels${g.monitors ? `, and ${g.monitors} monitor speaker${g.monitors > 1 ? "s" : ""} facing the kirtan party` : ""}.${g.tech ? " Ask someone experienced to run the sound." : ""}` }),
+        h("li", { text: `Stage: about 18 sq ft per person on stage (${g.perf} people ≈ ${g.stageArea} sq ft). With floor seating, a low riser of 1 to 2 ft is often enough.` }),
+        h("li", { text: `Space: about ${g.perPerson} sq ft per guest ${seating.value === "floor" ? "sitting on the floor" : seating.value === "chairs" ? "in rows of chairs" : "at tables"}, plus the stage and ${g.buffets} serving line${g.buffets > 1 ? "s" : ""}.${g.outdoor ? ` A ${g.tentW} by ${g.tentL} ft tent would fit.` : ""}` }),
+        h("li", { text: "This is a starting guide. Check with your sound person, the venue and local rules (fire code limits, permits for tents and amplified sound)." })),
+      lead ? h("button", { class: "btn ghost small", onclick: async () => {
+        const items = guideItems(g, opts()).filter(([, name]) => !have.some((x) => x.name === name));
+        if (!items.length) { toast("Everything from the guide is already on the list"); return; }
+        try { await run(sb.from("event_equipment").insert(items.map(([category, name, qty, notes]) => ({ event_id: ev.id, category, name, qty, notes: notes || null, ownership: "hire", status: "needed" })))); toast(`Added ${items.length} items to the list`); render(); } catch (e) { oops(e); }
+      } }, "Add the guide's items to the list") : null);
+  };
+  const keep = async () => { draw(); if (lead) try { await run(sb.from("events").update({ settings: { ...(ev.settings || {}), equip: opts() } }).eq("id", ev.id)); ev.settings = { ...(ev.settings || {}), equip: opts() }; } catch {} };
+  [place, seating].forEach((x) => x.addEventListener("change", keep)); performers.addEventListener("change", keep); performers.addEventListener("input", draw);
+  draw();
+  body.append(h("div", { class: "panel" }, h("h2", { text: "What you'll need" }), h("p", { class: "note", text: `Based on ${fmtN(num(ev.expected))} people expected. Change the program's headcount in Settings.` }),
+    h("div", { class: "row", style: "gap:10px;flex-wrap:wrap;margin-bottom:10px" }, field("Where", place), field("Seating", seating), field("People on stage", performers)), out));
+}
+function bookingCard(b, ev, lead, org) {
+  const st = sel(EQ_STATUS, b.status, { "aria-label": "Status", style: "width:auto;min-height:36px" });
+  st.disabled = !lead;
+  st.onchange = async () => { try { await run(sb.from("event_equipment").update({ status: st.value }).eq("id", b.id)); toast("Updated"); render(); } catch (e) { oops(e); } };
+  const card = h("div", { class: "card", style: "gap:6px" },
+    h("div", { class: "spread" }, h("span", { class: "kick", text: b.category }), h("span", { class: "badge " + (b.ownership === "owned" ? "ok" : b.ownership === "borrowed" ? "sky" : ""), text: EQ_SRC[b.ownership] })),
+    h("h3", { text: `${b.qty > 1 ? b.qty + " × " : ""}${b.name}` }),
+    b.notes ? h("p", { class: "note", text: b.notes }) : null,
+    b.supplier || b.contact ? h("p", { class: "note", text: [b.supplier, b.contact].filter(Boolean).join(" · ") }) : null,
+    b.cost != null || b.deposit != null ? h("p", {}, [b.cost != null ? `Cost ${money(b.cost)}` : null, b.deposit != null ? `Deposit ${money(b.deposit)}${b.deposit_back ? " (back)" : ""}` : null].filter(Boolean).join(" · ")) : null,
+    b.pickup_at || b.return_by ? h("p", { class: "note" }, b.pickup_at ? "Pick up " + whenShort(b.pickup_at) : "", b.pickup_at && b.return_by ? " · " : "", b.return_by ? h("span", { class: overdue(b) ? "badge red" : "", text: (overdue(b) ? "Overdue: return " : "Return ") + whenShort(b.return_by) }) : null) : null,
+    b.responsible ? h("p", { class: "note", text: "Looking after it: " + b.responsible }) : null,
+    h("div", { class: "row", style: "gap:6px" }, st,
+      lead ? h("button", { class: "btn ghost small", onclick: () => card.replaceWith(bookingForm(ev, b, org)) }, "Edit") : null,
+      lead ? h("button", { class: "btn ghost small danger", onclick: async () => { if (!confirm(`Remove ${b.name} from this program?`)) return; try { await run(sb.from("event_equipment").delete().eq("id", b.id)); render(); } catch (e) { oops(e); } } }, "Remove") : null));
+  return card;
+}
+function bookingForm(ev, b, inv) {
+  const f = {
+    name: inp({ required: true, value: b?.name || "", placeholder: "Powered speakers, stage riser, school hall…" }),
+    category: sel(EQ_CATS, b?.category || "Sound and PA"),
+    ownership: sel([["hire", "Hired or rented"], ["owned", "Ours"], ["borrowed", "Borrowed"]], b?.ownership || "hire"),
+    qty: inp({ type: "number", min: 0, value: b?.qty ?? 1 }),
+    supplier: inp({ value: b?.supplier || "", placeholder: "Company or person" }),
+    contact: inp({ value: b?.contact || "", placeholder: "Phone, email or website" }),
+    cost: inp({ type: "number", min: 0, step: "0.01", value: b?.cost ?? "" }),
+    deposit: inp({ type: "number", min: 0, step: "0.01", value: b?.deposit ?? "" }),
+    deposit_back: h("input", { type: "checkbox", checked: b?.deposit_back || null }),
+    pickup_at: h("input", { type: "datetime-local", value: toLocalDT(b?.pickup_at) }),
+    return_by: h("input", { type: "datetime-local", value: toLocalDT(b?.return_by) }),
+    status: sel(EQ_STATUS, b?.status || "needed"),
+    responsible: inp({ value: b?.responsible || "", placeholder: "Who picks it up and brings it back" }),
+    notes: h("textarea", { value: b?.notes || "", placeholder: "Size, what's included, delivery, setup time…" }),
+  };
+  const fromInv = inv?.length && !b ? sel([["", "Choose from our equipment list…"], ...inv.map((x) => [x.id, `${x.name}${x.ownership === "hire" ? " (hire)" : ""}`])], "", { "aria-label": "From our equipment list" }) : null;
+  if (fromInv) fromInv.onchange = () => {
+    const x = inv.find((y) => y.id === fromInv.value); if (!x) return;
+    f.name.value = x.name; f.category.value = x.category; f.ownership.value = x.ownership; f.qty.value = x.qty || 1;
+    f.supplier.value = x.ownership === "hire" ? x.supplier || "" : x.storage || ""; f.contact.value = x.contact || "";
+    f.cost.value = x.ownership === "hire" && x.rate != null ? x.rate : ""; f.deposit.value = x.deposit ?? ""; f.notes.value = x.details || "";
+  };
+  return h("form", { class: "panel f", onsubmit: async (e) => {
+    e.preventDefault();
+    const row = { event_id: ev.id, equipment_id: fromInv?.value || b?.equipment_id || null, name: val(f.name), category: f.category.value, ownership: f.ownership.value, qty: Math.max(0, Math.round(num(f.qty.value))), supplier: val(f.supplier), contact: val(f.contact),
+      cost: f.cost.value === "" ? null : num(f.cost.value), deposit: f.deposit.value === "" ? null : num(f.deposit.value), deposit_back: f.deposit_back.checked, pickup_at: fromLocalDT(f.pickup_at.value), return_by: fromLocalDT(f.return_by.value), status: f.status.value, responsible: val(f.responsible), notes: val(f.notes) };
+    try { if (b) await run(sb.from("event_equipment").update(row).eq("id", b.id)); else await run(sb.from("event_equipment").insert(row)); toast("Saved"); render(); } catch (er) { oops(er); }
+  } }, h("h3", { text: b ? "Edit item" : "Add equipment, venue or rental" }), fromInv ? field("Quick fill", fromInv) : null,
+    h("div", { class: "two" }, field("What", f.name), field("Category", f.category), field("Where it comes from", f.ownership), field("How many", f.qty), field("Supplier or owner", f.supplier), field("Contact", f.contact),
+      field("Cost ($)", f.cost), field("Deposit ($)", f.deposit), field("Pick up or delivery", f.pickup_at), field("Return by", f.return_by), field("Status", f.status), field("Looking after it", f.responsible)),
+    h("label", { class: "row" }, f.deposit_back, " Deposit returned"), field("Notes", f.notes),
+    h("div", { class: "row" }, h("button", { class: "btn primary", type: "submit" }, "Save"), b ? h("button", { class: "btn ghost", type: "button", onclick: () => render() }, "Cancel") : null));
+}
+async function eventEquipment(ev, body, lead) {
+  const [list, inv] = await Promise.all([
+    run(sb.from("event_equipment").select("*").eq("event_id", ev.id).order("category").order("created_at")),
+    run(sb.from("equipment").select("*").eq("org_id", ev.org_id).order("category").order("name")),
+  ]);
+  const live = list.filter((b) => b.status !== "cancelled");
+  const cost = live.filter((b) => b.ownership === "hire").reduce((a, b) => a + num(b.cost), 0);
+  const held = live.filter((b) => b.deposit != null && !b.deposit_back).reduce((a, b) => a + num(b.deposit), 0);
+  const toReturn = live.filter(outNow);
+  const venue = live.find((b) => b.category === "Venue");
+  body.append(
+    h("div", { class: "stats" }, stat(live.length, "items on the list"), stat(live.filter((b) => ["booked", "picked up", "set up", "returned"].includes(b.status)).length, "booked or in hand"), stat(money(cost) || "$0", "rental costs"), stat(money(held) || "$0", "deposits not yet back"), stat(toReturn.length, toReturn.some(overdue) ? "to return (some overdue)" : "to return after")),
+    h("div", { class: "panel" }, h("h2", { text: "Venue" }),
+      h("p", {}, ev.venue || "No venue set yet.", ev.address ? h("span", { class: "note", text: " · " + ev.address }) : null),
+      venue ? h("p", { class: "note", text: `Booking: ${EQ_STATUS.find(([k]) => k === venue.status)?.[1] || venue.status}${venue.cost != null ? " · " + money(venue.cost) : ""}${venue.contact ? " · " + venue.contact : ""}` })
+        : lead ? h("button", { class: "btn ghost small", onclick: async () => { try { await run(sb.from("event_equipment").insert({ event_id: ev.id, name: ev.venue || "Venue", category: "Venue", ownership: "hire", status: "needed", notes: ev.address || null })); render(); } catch (e) { oops(e); } } }, "Track the venue booking (hall rent, deposit, keys)") : null));
+  await equipGuidePanel(ev, body, lead, list);
+  const byCat = EQ_CATS.map((c) => [c, list.filter((b) => b.category === c)]).filter(([, l]) => l.length);
+  body.append(h("div", { class: "spread" }, h("h2", { text: "Equipment and rentals for this program" }), h("a", { class: "btn ghost small", href: `#/org/${ev.org_id}/equipment` }, "Our equipment list")),
+    byCat.length ? h("div", { class: "stack" }, byCat.map(([c, l]) => h("section", { class: "stack" }, h("h3", { text: c }), h("div", { class: "grid" }, l.map((b) => bookingCard(b, ev, lead)))))) : h("p", { class: "note", text: "Nothing on the list yet. Use the guide above, pick from your group's equipment, or add a rental." }),
+    lead ? bookingForm(ev, null, inv) : null);
+}
+function invCard(x, org, lead) {
+  const card = h("div", { class: "card", style: "gap:6px" },
+    h("div", { class: "spread" }, h("span", { class: "kick", text: x.category }), h("div", { class: "row", style: "gap:4px" }, h("span", { class: "badge " + (x.ownership === "owned" ? "ok" : ""), text: x.ownership === "owned" ? "We own" : "For hire" }), x.lend_out ? h("span", { class: "badge sky", text: "We lend out" }) : null)),
+    h("h3", { text: `${x.qty > 1 ? x.qty + " × " : ""}${x.name}` }),
+    x.details ? h("p", { class: "note", text: x.details }) : null,
+    x.ownership === "owned" ? (x.storage ? h("p", { class: "note", text: "Kept at: " + x.storage }) : null) : h("p", { class: "note", text: [x.supplier, x.contact].filter(Boolean).join(" · ") }),
+    x.rate != null ? h("p", {}, `${money(x.rate)} ${x.rate_unit || ""}${x.deposit != null ? ` · deposit ${money(x.deposit)}` : ""}`) : null,
+    x.lend_out && x.lend_rate ? h("p", { class: "note", text: "When we lend it: " + x.lend_rate }) : null,
+    x.condition ? h("p", { class: "note", text: "Condition: " + x.condition }) : null,
+    x.notes ? h("p", { class: "note", text: x.notes }) : null,
+    lead ? h("div", { class: "row", style: "gap:6px" }, h("button", { class: "btn ghost small", onclick: () => card.replaceWith(invForm(org, x)) }, "Edit"),
+      h("button", { class: "btn ghost small danger", onclick: async () => { if (!confirm(`Remove ${x.name} from the list?`)) return; try { await run(sb.from("equipment").delete().eq("id", x.id)); render(); } catch (e) { oops(e); } } }, "Remove")) : null);
+  return card;
+}
+function invForm(org, x) {
+  const f = {
+    name: inp({ required: true, value: x?.name || "", placeholder: "Bose L1 speakers, 12×16 stage, folding chairs…" }),
+    category: sel(EQ_CATS, x?.category || "Sound and PA"),
+    ownership: sel([["owned", "We own it"], ["hire", "We hire it"]], x?.ownership || "owned"),
+    qty: inp({ type: "number", min: 0, value: x?.qty ?? 1 }),
+    details: inp({ value: x?.details || "", placeholder: "Watts, size, seats, model" }),
+    storage: inp({ value: x?.storage || "", placeholder: "Temple basement, Govinda's garage…" }),
+    condition: inp({ value: x?.condition || "", placeholder: "Good, needs new cable…" }),
+    supplier: inp({ value: x?.supplier || "", placeholder: "Rental company or person" }),
+    contact: inp({ value: x?.contact || "", placeholder: "Phone, email or website" }),
+    rate: inp({ type: "number", min: 0, step: "0.01", value: x?.rate ?? "" }),
+    rate_unit: sel(["per day", "per event", "per hour", "per weekend", "per week"], x?.rate_unit || "per day"),
+    deposit: inp({ type: "number", min: 0, step: "0.01", value: x?.deposit ?? "" }),
+    lend_out: h("input", { type: "checkbox", checked: x?.lend_out || null }),
+    lend_rate: inp({ value: x?.lend_rate || "", placeholder: "Free for temples, $50 a day, donation…" }),
+    notes: h("textarea", { value: x?.notes || "" }),
+  };
+  const ownedBox = h("div", { class: "two" }, field("Where it's kept", f.storage), field("Condition", f.condition), h("label", { class: "row" }, f.lend_out, " We can lend or rent this out"), field("When we lend it", f.lend_rate));
+  const hireBox = h("div", { class: "two" }, field("Supplier", f.supplier), field("Contact", f.contact));
+  const priceBox = h("div", { class: "two" }, field("Price ($)", f.rate), field("Per", f.rate_unit), field("Deposit ($)", f.deposit));
+  const sw = () => { ownedBox.hidden = f.ownership.value !== "owned"; hireBox.hidden = f.ownership.value === "owned"; };
+  f.ownership.onchange = sw; sw();
+  return h("form", { class: "panel f", onsubmit: async (e) => {
+    e.preventDefault();
+    const row = { org_id: org.id, name: val(f.name), category: f.category.value, ownership: f.ownership.value, qty: Math.max(0, Math.round(num(f.qty.value))), details: val(f.details), storage: val(f.storage), condition: val(f.condition), supplier: val(f.supplier), contact: val(f.contact),
+      rate: f.rate.value === "" ? null : num(f.rate.value), rate_unit: f.rate_unit.value, deposit: f.deposit.value === "" ? null : num(f.deposit.value), lend_out: f.ownership.value === "owned" && f.lend_out.checked, lend_rate: val(f.lend_rate), notes: val(f.notes) };
+    try { if (x) await run(sb.from("equipment").update(row).eq("id", x.id)); else await run(sb.from("equipment").insert(row)); toast("Saved"); render(); } catch (er) { oops(er); }
+  } }, h("h3", { text: x ? "Edit item" : "Add to our equipment list" }),
+    h("div", { class: "two" }, field("What", f.name), field("Category", f.category), field("Own or hire", f.ownership), field("How many", f.qty)), field("Details", f.details),
+    ownedBox, hireBox, priceBox, field("Notes", f.notes),
+    h("div", { class: "row" }, h("button", { class: "btn primary", type: "submit" }, "Save"), x ? h("button", { class: "btn ghost", type: "button", onclick: () => render() }, "Cancel") : null));
+}
+async function equipmentView(org, body, lead) {
+  const [inv, evs] = await Promise.all([
+    run(sb.from("equipment").select("*").eq("org_id", org.id).order("category").order("name")),
+    run(sb.from("events").select("id,title,starts_at").eq("org_id", org.id)),
+  ]);
+  const E = Object.fromEntries(evs.map((e) => [e.id, e]));
+  const books = evs.length ? await run(sb.from("event_equipment").select("*").in("event_id", evs.map((e) => e.id)).neq("status", "cancelled")) : [];
+  const active = books.filter((b) => b.ownership !== "owned" && b.status !== "returned" && (!E[b.event_id]?.starts_at || new Date(E[b.event_id].starts_at).getTime() > Date.now() - 30 * 864e5))
+    .sort((a, b) => new Date(a.return_by || a.pickup_at || E[a.event_id]?.starts_at || 0) - new Date(b.return_by || b.pickup_at || E[b.event_id]?.starts_at || 0));
+  const deposits = books.filter((b) => b.deposit != null && !b.deposit_back);
+  let filter = "all";
+  const q = inp({ type: "search", placeholder: "Search equipment", "aria-label": "Search equipment" });
+  const chips = h("div", { class: "chips" });
+  const grid = h("div", { class: "stack" });
+  const draw = () => {
+    chips.replaceChildren(...[["all", "Everything"], ["owned", "We own"], ["hire", "We hire"], ["lend", "We lend out"]].map(([k, l]) => h("button", { class: "chip", "aria-pressed": k === filter ? "true" : "false", style: k === filter ? "background:var(--tint);border-color:var(--saf2)" : "", onclick: () => { filter = k; draw(); } }, l)));
+    const t = q.value.toLowerCase();
+    const l = inv.filter((x) => (filter === "all" || (filter === "lend" ? x.lend_out : x.ownership === filter)) && (!t || JSON.stringify(x).toLowerCase().includes(t)));
+    const cats = EQ_CATS.map((c) => [c, l.filter((x) => x.category === c)]).filter(([, a]) => a.length);
+    grid.replaceChildren(...(cats.length ? cats.map(([c, a]) => h("section", { class: "stack" }, h("h3", { text: c }), h("div", { class: "grid" }, a.map((x) => invCard(x, org, lead))))) : [h("p", { class: "note", text: inv.length ? "Nothing matches." : "No equipment saved yet. Add the sound system, stage, chairs or tents your group owns, and the ones you usually hire." })]));
+  };
+  q.oninput = draw; draw();
+  body.append(
+    h("div", { class: "panel" }, h("h2", { text: "Rentals" }),
+      active.length ? h("ul", { class: "list" }, active.map((b) => h("li", {},
+        h("span", { class: "grow" }, h("a", { href: `#/event/${b.event_id}/equipment`, text: `${b.qty > 1 ? b.qty + " × " : ""}${b.name}` }), h("span", { class: "note", text: ` · ${E[b.event_id]?.title || ""}${b.supplier ? " · " + b.supplier : ""}` })),
+        h("span", { class: "badge " + (overdue(b) ? "red" : b.status === "booked" || b.status === "picked up" || b.status === "set up" ? "ok" : ""), text: overdue(b) ? "Overdue" : EQ_STATUS.find(([k]) => k === b.status)?.[1] || b.status }),
+        h("span", { class: "note", text: b.return_by ? "Return " + whenShort(b.return_by) : b.pickup_at ? "Pick up " + whenShort(b.pickup_at) : "" }))))
+        : h("p", { class: "note", text: "No rentals in progress. Rentals you add to a program's Equipment tab show up here with pickup and return dates." }),
+      deposits.length ? h("p", { class: "info", text: `Deposits not yet back: ${money(deposits.reduce((a, b) => a + num(b.deposit), 0))} across ${deposits.length} rental${deposits.length > 1 ? "s" : ""}.` }) : null),
+    h("div", { class: "spread" }, h("h2", { text: "Our equipment list" }), h("div", { style: "width:min(280px,100%)" }, q)), chips, grid,
+    lead ? invForm(org, null) : h("p", { class: "note", text: "Group leaders can add and edit equipment." }));
+}
+async function rentalsDue() {
+  const ids = S.orgs.map((o) => o.id); if (!ids.length) return null;
+  try {
+    const evs = await run(sb.from("events").select("id,title").in("org_id", ids));
+    if (!evs.length) return null;
+    const soon = new Date(Date.now() + 3 * 864e5).toISOString();
+    const l = await run(sb.from("event_equipment").select("id,event_id,name,qty,return_by,status,ownership").in("event_id", evs.map((e) => e.id)).in("status", ["booked", "picked up", "set up"]).neq("ownership", "owned").lte("return_by", soon).order("return_by"));
+    if (!l.length) return null;
+    const T = Object.fromEntries(evs.map((e) => [e.id, e.title]));
+    return h("div", { class: "panel" }, h("h2", { text: "Rentals to return" }), h("ul", { class: "list" }, l.map((b) => h("li", {}, h("a", { class: "grow", href: `#/event/${b.event_id}/equipment`, text: `${b.qty > 1 ? b.qty + " × " : ""}${b.name} · ${T[b.event_id] || ""}` }), h("span", { class: "badge " + (overdue(b) ? "red" : "sky"), text: (overdue(b) ? "Overdue since " : "Due ") + whenShort(b.return_by) })))));
+  } catch { return null; }
+}
+
 // ---------- garlands ----------
 const GARLAND_GUIDE = [
   ["Small Deities (up to 12 in)", "8 to 14 in", "Thin single strand; small flowers like jasmine or mini carnations."],
@@ -794,7 +1042,7 @@ async function renderEvent(id, tab) {
   if (!ev) { app.replaceChildren(h("div", { class: "pad" }, empty("This program isn't open to you", "It may be for members only, or it was deleted. Ask the organizer for an invite link to their group.", h("a", { class: "btn primary", href: "#/" }, "Go home")))); return; }
   const org = S.orgs.find((o) => o.id === ev.org_id);
   const lead = isLeader(ev.org_id);
-  const tabs = [["plan", "Plan"], ["prasadam", "Prasadam"], ["tasks", "Checklist"], ["teams", "Teams"], ["guests", "Guests"], ["chat", "Chat"], ["saved", "Saved"]];
+  const tabs = [["plan", "Plan"], ["prasadam", "Prasadam"], ["tasks", "Checklist"], ["teams", "Teams"], ["equipment", "Equipment"], ["guests", "Guests"], ["chat", "Chat"], ["saved", "Saved"]];
   if (lead) tabs.push(["settings", "Settings"]);
   const body = h("div", { class: "stack" });
   app.replaceChildren(
@@ -805,6 +1053,7 @@ async function renderEvent(id, tab) {
   if (tab === "prasadam") await eventPrasadam(ev, body, lead);
   if (tab === "tasks") await eventTasks(ev, body);
   if (tab === "teams") await eventTeams(ev, body, lead);
+  if (tab === "equipment") await eventEquipment(ev, body, lead);
   if (tab === "guests") await eventGuests(ev, body, lead);
   if (tab === "chat") body.append(await chatView({ orgId: ev.org_id, eventId: ev.id, title: "Program chat", ev }));
   if (tab === "saved") await savedList(body, { event_id: ev.id, org_id: ev.org_id });
@@ -1741,6 +1990,7 @@ const HELP = [
   ["join invite code member", "Sign in, then type the invite code on the Home page and press Join."],
   ["new program event festival plan create", "Open your group and choose + New program. Pick the type, date, place and expected guests; a checklist and teams are made for you."],
   ["prasadam quantity plates how much rice dal calculate", "Open the program, then Prasadam. It shows plates needed (with extra for unexpected guests) and a rice, dal and sabji guide. Add recipes to the menu to get a scaled shopping list."],
+  ["sound pa speaker mic microphone stage venue hall tent chairs equipment rent rental hire deposit return", "Open the program, then Equipment. It suggests sound power, microphones, stage size, space and chairs from your headcount, and lets you track each item: ours, hired or borrowed, cost, deposit, pickup and return. Your group's own gear and usual rental suppliers live under the group's Equipment and rentals tab."],
   ["shopping list ingredients scale", "Add dishes on the program's Prasadam tab. The shopping list combines every ingredient, scaled to the plates you set."],
   ["recipe share add rate like vegan", "Go to Recipes and choose + Share a recipe. Others can rate, like and mark I cooked this. Use the Vegan only filter to find vegan dishes."],
   ["team leader assistant volunteer seva assign", "On the program's Teams tab, add teams, choose a leader and list assistants. Assign checklist tasks to a team."],
