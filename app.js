@@ -94,6 +94,9 @@ const KINDS = [
   ["Book festival", "Book table, distribution and outreach"],
   ["Other", "Any other program"],
 ];
+// Book festivals link out to sankirtan.net, the full book distribution app.
+const bookLink = (kind) => kind !== "Book festival" ? null : h("div", { class: "info book-link" }, h("p", {}, h("strong", { text: "Book distribution: " }), "sankirtan.net has the tools for going out with books, counting them and making reports."),
+  h("a", { class: "btn blue small", href: "https://www.sankirtan.net", target: "_blank", rel: "noopener" }, "Open sankirtan.net ↗"));
 const FASTING = {
   "Janmashtami": "Traditionally devotees fast until midnight, then the feast is served after the midnight arati. Plan a light fast-day menu (no grains or beans) for anyone who needs to eat earlier.",
   "Radhastami": "Traditionally devotees fast until noon. Serve the feast after the noon arati.",
@@ -294,12 +297,27 @@ function parse() {
   const [path, qs] = raw.split("?");
   return { parts: path.split("/").filter(Boolean).map(decodeURIComponent), q: new URLSearchParams(qs || "") };
 }
+// Draw the current page. Refreshing the same page keeps your place; if a slow page finishes after
+// you have already moved on, the page you moved to is drawn again so the two never mix.
+let drawSeq = 0, drawnHash = null, latestDone = false;
 async function render() {
+  const mine = ++drawSeq, hash = location.hash, y = hash === drawnHash ? window.scrollY : 0;
+  if (hash !== drawnHash) window.scrollTo(0, 0);
+  drawnHash = hash; latestDone = false; S.typing = false;
+  await drawPage();
+  if (mine !== drawSeq) { if (latestDone && hash !== location.hash) render(); return; }
+  latestDone = true;
+  if (y) window.scrollTo(0, y);
+  const tab = app.querySelector(".tabs [aria-current=page]"), bar = tab?.parentElement;
+  if (bar) bar.scrollLeft = tab.offsetLeft - bar.offsetLeft - (bar.clientWidth - tab.offsetWidth) / 2;
+}
+// A reply arriving live never wipes a form someone is filling in.
+const liveRefresh = () => { if (!S.typing) render(); };
+async function drawPage() {
   cleanup();
   const { parts, q } = parse();
   const top = parts[0] || "";
   document.querySelectorAll("#nav a").forEach((a) => a.setAttribute("aria-current", (a.getAttribute("href") === "#/" + top || (top === "" && a.getAttribute("href") === "#/")) ? "page" : "false"));
-  window.scrollTo(0, 0);
   if (!sb) return renderSetup();
   try {
     if (top === "e") return await renderGuest(parts[1]);
@@ -478,7 +496,7 @@ async function renderHome() {
 }
 function rsvpHome(evs, rs, gq) {
   const sec = h("section", { class: "stack" }, h("div", { class: "spread" }, h("h2", { text: "RSVPs and guests" }), h("span", { class: "note", text: "Updates live as guests reply" })));
-  const grid = h("div", { class: "grid", style: "grid-template-columns:repeat(auto-fill,minmax(320px,1fr))" });
+  const grid = h("div", { class: "grid", style: "grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr))" });
   for (const ev of evs) {
     const list = rs.filter((r) => r.event_id === ev.id), t = rsvpTotals(list), qn = gq.filter((q) => q.event_id === ev.id).length;
     const exp = num(ev.expected), open = ev.visibility === "public" || ev.visibility === "unlisted";
@@ -499,7 +517,7 @@ function rsvpHome(evs, rs, gq) {
     grid.append(card);
   }
   sec.append(grid);
-  const ch = sb.channel("home-rsvps").on("postgres_changes", { event: "INSERT", schema: "public", table: "rsvps" }, (p) => { if (evs.some((e) => e.id === p.new.event_id)) { toast(`New RSVP: ${p.new.name}`); render(); } }).subscribe();
+  const ch = sb.channel("home-rsvps").on("postgres_changes", { event: "INSERT", schema: "public", table: "rsvps" }, (p) => { if (evs.some((e) => e.id === p.new.event_id)) { toast(`New RSVP: ${p.new.name}`); liveRefresh(); } }).subscribe();
   S.live.push(ch);
   return sec;
 }
@@ -970,7 +988,7 @@ async function renderEventForm(orgId, ev) {
   const org = S.orgs.find((o) => o.id === orgId);
   let kind = ev?.kind || "Sunday Feast";
   const title = inp({ value: ev?.title || "", placeholder: "Optional: we'll use the type and date" });
-  const local = ev?.starts_at ? new Date(new Date(ev.starts_at).getTime() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 16) : "";
+  const local = ev?.starts_at ? new Date(new Date(ev.starts_at).getTime() - new Date(ev.starts_at).getTimezoneOffset() * 6e4).toISOString().slice(0, 16) : "";
   const when = h("input", { type: "datetime-local", value: local });
   const hours = inp({ type: "number", min: 0.5, step: 0.5, value: ev?.hours ?? 3 });
   const venue = inp({ value: ev?.venue || "", placeholder: "Temple hall, park pavilion, home" }), address = inp({ value: ev?.address || "" }), city = inp({ value: ev?.city || org?.city || "", placeholder: "City, State" });
@@ -993,13 +1011,38 @@ async function renderEventForm(orgId, ev) {
   const kindBox = h("div", { class: "choices", role: "group", "aria-label": "Type of program" });
   const preview = h("div", { class: "stats" });
   const checkOut = h("div", { class: "stack" });
+  // Custom program types: any name is allowed. Ones this group has used before are offered again.
+  const bookBox = h("div");
+  const ownKinds = new Set();
+  const allKinds = () => [...KINDS, ...[...new Set([...ownKinds, kind])].filter((k) => !KINDS.some(([x]) => x === k)).map((k) => [k, "Your own program"])];
+  const pickKind = (k) => {
+    // Only replace a title the app filled in itself, never one the organizer wrote.
+    const t = title.value.trim(), auto = !t || allKinds().some(([x]) => t.startsWith(x) && /^( \d{4}| · .*\d{4})?$/.test(t.slice(x.length)));
+    ownKinds.add(kind); kind = k;
+    if (auto) title.value = k + (when.value ? " " + new Date(when.value).getFullYear() : "");
+    draw(); saveDraft();
+  };
+  const ownName = inp({ maxlength: 60, placeholder: "For example: Youth retreat" });
+  const showOwn = (on) => { ownBox.hidden = !on; addKindBtn.setAttribute("aria-expanded", String(on)); if (on) ownName.focus(); else ownName.value = ""; };
+  const addOwn = () => {
+    const name = ownName.value.trim().replace(/\s+/g, " ");
+    if (!name) { toast("Type a name for your program first"); ownName.focus(); return; }
+    const same = allKinds().find(([k]) => k.toLowerCase() === name.toLowerCase());
+    pickKind(same ? same[0] : name); showOwn(false);
+  };
+  ownName.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addOwn(); } else if (e.key === "Escape") { showOwn(false); addKindBtn.focus(); } });
+  const addKindBtn = h("button", { type: "button", class: "choice add", "aria-expanded": "false", onclick: () => showOwn(ownBox.hidden) }, h("strong", { text: "+ Add your own" }), h("small", { text: "Give the program a custom title" }));
+  const ownBox = h("div", { class: "own-kind" }, field("Name of your program", ownName), h("div", { class: "row" }, h("button", { type: "button", class: "btn primary", onclick: addOwn }, "Add to the list"), h("button", { type: "button", class: "btn ghost", onclick: () => showOwn(false) }, "Cancel")));
+  ownBox.hidden = true;
   const draw = () => {
-    kindBox.replaceChildren(...KINDS.map(([k, d]) => h("button", { type: "button", class: "choice", "aria-pressed": k === kind ? "true" : "false", onclick: () => { kind = k; if (!title.value || KINDS.some(([x]) => title.value.startsWith(x))) title.value = k + (when.value ? " " + new Date(when.value).getFullYear() : ""); draw(); saveDraft(); } }, h("strong", { text: k }), h("small", { text: d }))));
+    kindBox.replaceChildren(...allKinds().map(([k, d]) => h("button", { type: "button", class: "choice", "aria-pressed": k === kind ? "true" : "false", onclick: () => pickKind(k) }, h("strong", { text: k }), h("small", { text: d }))), addKindBtn);
+    bookBox.replaceChildren(bookLink(kind));
     const c = calc({ kind, expected: expected.value, kids_pct: kids.value, hours: hours.value, setting: setting.value, settings: { hot: hot.checked } });
     preview.replaceChildren(stat(fmtN(c.N), "people expected"), stat(fmtN(c.plates), "plates of prasadam"), stat(fmtN(c.waterGal, 1), "gallons of water"), stat(c.volTotal, "volunteers suggested"), stat(c.cars, "parking spaces"), stat(c.toilets || "Host", "restrooms"));
   };
   [expected, kids, hours, setting, hot, when].forEach((el) => el.addEventListener("input", draw));
   draw();
+  run(sb.from("events").select("kind").eq("org_id", orgId).limit(1000)).then((rows) => { rows.forEach((r) => r.kind && ownKinds.add(r.kind)); draw(); }).catch(() => {});
   const checkDate = async () => {
     checkOut.replaceChildren(h("p", { class: "note", text: "Checking…" }));
     const day = when.value ? when.value.slice(0, 10) : null;
@@ -1023,6 +1066,7 @@ async function renderEventForm(orgId, ev) {
   app.replaceChildren(h("div", { class: "head" }, h("span", { class: "kick", text: org?.name }), h("h1", { text: editing ? "Program settings" : "Plan a new program" }), restored ? h("p", { class: "info" }, "We kept your unfinished program from last time. ", h("button", { type: "button", class: "btn ghost small", onclick: () => { try { localStorage.removeItem(draftKey); } catch {} render(); } }, "Start fresh")) : null),
     h("form", { class: "f", onsubmit: async (e) => {
       e.preventDefault();
+      if (!ownBox.hidden && ownName.value.trim()) addOwn(); // typed a name but didn't press "Add to the list"
       const btn = e.submitter; if (btn) btn.disabled = true;
       try {
         const g = (!editing || city.value !== ev.city) ? await geocode(city.value).catch(() => null) : null;
@@ -1037,7 +1081,7 @@ async function renderEventForm(orgId, ev) {
         toast("Program created with a starter checklist and teams"); go("#/event/" + made.id);
       } catch (er) { oops(er); } finally { if (btn) btn.disabled = false; }
     } },
-      h("fieldset", { class: "panel" }, h("legend", { text: "1. What kind of program?" }), kindBox),
+      h("fieldset", { class: "panel" }, h("legend", { text: "1. What kind of program?" }), kindBox, ownBox, bookBox),
       h("fieldset", { class: "panel" }, h("legend", { text: "2. When and where (all optional)" }), field("Title", title), h("div", { class: "two" }, field("Starts", when), field("Hours long", hours)),
         h("div", { class: "two" }, field("Venue", venue), field("Address", address), field("City", city)),
         h("div", { class: "row" }, h("button", { type: "button", class: "btn ghost", onclick: () => checkDate().catch(oops) }, "Check date, clashes and weather")), checkOut),
@@ -1169,6 +1213,7 @@ const guestLink = (ev) => `${C.siteUrl || location.origin}/#/e/${ev.slug}`;
 async function eventPlan(ev, body, lead) {
   const st = (await loadStatus([ev]))[ev.id];
   if (st) body.append(statusPanel(ev, st.status, lead));
+  body.append(bookLink(ev.kind));
   const c = calc(ev);
   const [tasks, rsvps] = await Promise.all([run(sb.from("tasks").select("id,done").eq("event_id", ev.id)), run(sb.from("rsvps").select("adults,kids,status,checked_in,created_at").eq("event_id", ev.id))]);
   const done = tasks.filter((t) => t.done).length;
@@ -1259,7 +1304,7 @@ async function eventTasks(ev, body) {
       const cb = h("input", { type: "checkbox", checked: t.done || null, "aria-label": t.title, style: "width:22px;height:22px;accent-color:#e8822a" });
       const li = h("li", { class: "task" + (t.done ? " done" : "") }, cb, h("div", { class: "grow" }, h("span", { text: t.title }), h("span", { class: "note", style: "display:block", text: [t.due ? "Due " + fmtDate(t.due + "T12:00", { month: "short", day: "numeric" }) : null, T[t.team_id]].filter(Boolean).join(" · ") })),
         teamPicker(t, teams), h("button", { class: "btn ghost small", "aria-label": "Delete " + t.title, onclick: async () => { try { await run(sb.from("tasks").delete().eq("id", t.id)); render(); } catch (e) { oops(e); } } }, "×"));
-      cb.onchange = async () => { try { await run(sb.from("tasks").update({ done: cb.checked }).eq("id", t.id)); li.classList.toggle("done", cb.checked); } catch (e) { oops(e); } };
+      cb.onchange = async () => { try { await run(sb.from("tasks").update({ done: cb.checked }).eq("id", t.id)); li.classList.toggle("done", cb.checked); } catch (e) { cb.checked = !cb.checked; oops(e); } };
       return li;
     }))));
   }
@@ -1329,7 +1374,7 @@ async function eventGuests(ev, body, lead) {
       faq.length ? h("ul", { class: "list" }, faq.map((f, i) => h("li", {}, h("div", { class: "grow" }, h("strong", { text: f.q }), h("span", { style: "display:block", text: f.a })), lead ? h("button", { class: "btn ghost small", onclick: () => { faq.splice(i, 1); saveFaq(); } }, "Remove") : null))) : h("p", { class: "note", text: "No FAQ answers yet." }),
       lead ? (() => { const fq = inp({ placeholder: "Is there parking?" }), fa = inp({ placeholder: "Yes, free parking behind the temple." }); return h("form", { class: "f", onsubmit: (e) => { e.preventDefault(); if (!fq.value.trim() || !fa.value.trim()) return; faq.push({ q: fq.value.trim(), a: fa.value.trim() }); saveFaq(); } }, h("div", { class: "two" }, field("Question", fq), field("Answer", fa)), h("button", { class: "btn ghost", type: "submit" }, "Add to FAQ")); })() : null),
     null);
-  const ch = sb.channel("guests-" + ev.id).on("postgres_changes", { event: "INSERT", schema: "public", table: "rsvps", filter: `event_id=eq.${ev.id}` }, (p) => { toast(`New RSVP: ${p.new.name}`); render(); }).subscribe();
+  const ch = sb.channel("guests-" + ev.id).on("postgres_changes", { event: "INSERT", schema: "public", table: "rsvps", filter: `event_id=eq.${ev.id}` }, (p) => { toast(`New RSVP: ${p.new.name}`); liveRefresh(); }).subscribe();
   S.live.push(ch);
 }
 function guestList(ev, rsvps, lead, checkinMode) {
@@ -2145,6 +2190,13 @@ async function drawDock() {
 }
 
 // ---------- start ----------
+app.addEventListener("input", () => { S.typing = true; });
+// A double tap on Save or Add never saves the same thing twice.
+document.addEventListener("submit", (e) => {
+  const t = Date.now(), f = e.target;
+  if (t - (f._sentAt || 0) < 700) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+  f._sentAt = t;
+}, true);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 if (location.search.includes("url=") || location.search.includes("text=")) { if (!location.hash.startsWith("#/save")) location.hash = "#/save"; }
 window.addEventListener("hashchange", () => { render(); if (S.user) drawWho(); });

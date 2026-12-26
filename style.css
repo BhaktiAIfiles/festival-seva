@@ -73,6 +73,12 @@ textarea{min-height:90px;resize:vertical}
 .choices{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
 .choice{border:1px solid var(--line);border-radius:14px;padding:12px;background:var(--page);text-align:left;display:grid;gap:2px;min-height:64px}
 .choice[aria-pressed=true]{border-color:var(--saf2);background:var(--tint);box-shadow:0 0 0 2px var(--saf2) inset}
+.choice strong{overflow-wrap:anywhere}
+.choice.add{border-style:dashed;border-color:var(--saf2)}
+.own-kind{display:grid;gap:10px;margin-top:12px;padding:14px;border:1px dashed var(--saf2);border-radius:14px}
+.book-link{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-top:12px}
+.book-link p{margin:0;flex:1 1 240px}
+.own-kind[hidden]{display:none}
 .choice small{color:var(--soft);font-weight:400}
 .list{list-style:none;margin:0;padding:0;display:grid}
 .list li{display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px dotted var(--line)}
@@ -157,3 +163,18 @@ tr.past td,li.past{color:var(--soft)}
 .status-list li{display:flex;gap:12px;align-items:center}
 .status-list .grow{display:grid;gap:4px;min-width:0;flex:1 1 auto}
 .light{flex:0 0 14px;width:14px;height:14px;border-radius:50%;box-shadow:0 0 0 3px var(--tint)}
+/* phone layout fixes (Dec 26, 2026): nothing overlaps, squashes or runs off the screen */
+body{overflow-wrap:anywhere}
+table,.btn,.badge,.kick{overflow-wrap:break-word}
+.tabs a{flex:none}
+#who{flex-wrap:wrap}
+#who>*{flex:none}
+.btn{max-width:100%}
+.badge{max-width:100%}
+.list li{flex-wrap:wrap}
+.list li>.grow{flex:1 1 180px}
+@media(max-width:480px){.btn{white-space:normal;text-align:center;padding-block:6px}.status-list li{flex-wrap:wrap}.status-list .grow{flex:1 1 200px}}
+.ing .q{white-space:normal}
+@media(max-width:480px){.panel{padding:16px 14px}th,td{padding:8px 5px}td{overflow-wrap:anywhere}#nav a{padding:8px 9px}}
+@media(max-width:600px){.fab{width:52px;padding:0;font-size:0}.fab::before{content:"?";font-size:24px}}
+@media(max-width:480px){#nav{gap:0;justify-content:space-between}#nav a{font-size:14px;padding:10px 6px}}
