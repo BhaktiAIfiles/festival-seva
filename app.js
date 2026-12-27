@@ -35,7 +35,7 @@ function scrubAuthFromUrl() {
   history.replaceState(null, "", location.pathname + (qs ? "?" + qs : "") + (hasHash ? ret : (location.hash || ret)));
 }
 const app = document.getElementById("app");
-const S = { user: null, profile: null, orgs: [], appAdmin: false, logAdmin: false, live: [] };
+const S = { user: null, profile: null, orgs: [], festivals: new Set(), appAdmin: false, logAdmin: false, live: [] };
 
 // ---------- tiny helpers ----------
 // Let append/replaceChildren skip empty slots (null, undefined, false) so optional parts never print "null".
@@ -67,6 +67,10 @@ const sel = (opts, value, attrs = {}) => { const s = h("select", attrs); for (co
 const empty = (title, text, ...actions) => h("div", { class: "empty" }, h("h3", { text: title }), text ? h("p", { class: "note", text }) : null, h("div", { class: "row" }, actions));
 const myRole = (orgId) => S.orgs.find((o) => o.id === orgId)?.role || null;
 const isLeader = (orgId) => ["admin", "leader"].includes(myRole(orgId));
+// Who may run one program: the group's leaders, that festival's own admins, and the two site admin accounts.
+const canRun = (ev) => isLeader(ev.org_id) || S.festivals.has(ev.id) || S.logAdmin;
+const canDelete = (ev) => myRole(ev.org_id) === "admin" || S.logAdmin;
+const inGroup = (ev) => S.orgs.some((o) => o.id === ev.org_id);
 const cleanup = () => { for (const ch of S.live) try { sb.removeChannel(ch); } catch {} S.live = []; };
 const publicUrl = (path) => path ? (/^https?:/.test(path) ? path : sb.storage.from("media").getPublicUrl(path).data.publicUrl) : null;
 async function upload(file) {
@@ -236,18 +240,20 @@ async function loadMe() {
   if (!sb) return;
   const { data } = await sb.auth.getSession();
   S.user = data.session?.user || null;
-  if (!S.user) { S.profile = null; S.orgs = []; S.appAdmin = false; S.logAdmin = false; return; }
-  const [prof, mem, adm, logAdm] = await Promise.all([
+  if (!S.user) { S.profile = null; S.orgs = []; S.festivals = new Set(); S.appAdmin = false; S.logAdmin = false; return; }
+  const [prof, mem, adm, logAdm, fests] = await Promise.all([
     sb.from("profiles").select("*").eq("id", S.user.id).maybeSingle(),
     sb.from("org_members").select("role, orgs(*)").eq("user_id", S.user.id),
     sb.from("app_admins").select("user_id").eq("user_id", S.user.id).maybeSingle(),
     sb.rpc("is_log_admin"),
+    sb.rpc("my_festivals"),
   ]);
   S.profile = prof.data || { id: S.user.id, name: S.user.email, status: "online", plan: "free" };
   rememberProfile(S.user, S.profile);
   S.orgs = (mem.data || []).filter((m) => m.orgs).map((m) => ({ ...m.orgs, role: m.role }));
   S.appAdmin = !!adm.data;
   S.logAdmin = logAdm.data === true;
+  S.festivals = new Set(Array.isArray(fests.data) ? fests.data : []);
 }
 const presence = (p) => {
   if (!p) return ["away", "Away"];
@@ -453,7 +459,7 @@ function renderSignIn(startMode) {
       feature("Prasadam that adds up", "Menus, recipes and shopping lists scaled to your headcount."),
       feature("Teams and seva", "Leaders, assistants, tasks and who is online or busy."),
       feature("Guests welcomed", "A guest page with RSVP, a question helper and ways to give."),
-      feature("Free for simple programs", "Supporters keep it growing for $1 a month."))));
+      feature("Free for simple programs", "Supporters keep it growing for $1.99 a month."))));
   sb.from("events").select("title,kind,starts_at,city,venue,slug").eq("visibility", "public").gte("starts_at", new Date(Date.now() - 864e5).toISOString()).order("starts_at").limit(6).then(({ data }) => {
     if (!data?.length) return;
     app.append(h("section", { class: "stack", style: "margin-top:28px" }, h("h2", { text: "Coming programs" }), h("div", { class: "grid" }, data.map((e) => h("div", { class: "card" }, h("span", { class: "kick", text: e.kind }), h("h3", { text: e.title }),
@@ -467,6 +473,9 @@ const feature = (t, d) => h("div", { class: "card" }, h("h3", { text: t }), h("p
 async function renderHome() {
   const ids = S.orgs.map((o) => o.id);
   const evs = ids.length ? await run(sb.from("events").select("*").in("org_id", ids).order("starts_at", { ascending: true })) : [];
+  // Programs of other groups where this person was made a festival admin.
+  const extra = [...S.festivals].filter((id) => !evs.some((e) => e.id === id));
+  if (extra.length) { evs.push(...await run(sb.from("events").select("*").in("id", extra))); evs.sort((a, b) => String(a.starts_at || "9").localeCompare(String(b.starts_at || "9"))); }
   const now = Date.now() - 864e5;
   const upcoming = evs.filter((e) => !e.archived_at).filter((e) => !e.starts_at || new Date(e.starts_at).getTime() >= now);
   const name = S.profile?.name || "";
@@ -481,7 +490,7 @@ async function renderHome() {
   S.status = await loadStatus(upcoming);
   app.replaceChildren(
     h("div", { class: "head" }, h("h1", { text: `Hare Krishna${name ? ", " + name.split(" ")[0] : ""}` }), h("p", { class: "sub", text: "Your groups and coming programs." })),
-    !S.orgs.length ? empty("Start with your group", "A group is your temple, centre or Bhakti Vriksha. Create one, or join with an invite code from your organizer.", h("a", { class: "btn primary", href: "#/org-new" }, "Create a group"), joinBox()) :
+    !S.orgs.length && !S.festivals.size ? empty("Start with your group", "A group is your temple, centre or Bhakti Vriksha. Create one, or join with an invite code from your organizer.", h("a", { class: "btn primary", href: "#/org-new" }, "Create a group"), joinBox()) :
     h("div", { class: "stack" },
       due,
       upcoming.length ? rsvpHome(upcoming.slice(0, 6), rs, gq) : null,
@@ -537,14 +546,14 @@ async function deleteEvent(ev, after) {
   } catch (e) { oops(e); }
 }
 const programActions = (e) => {
-  if (!isLeader(e.org_id)) return null;
+  if (!canRun(e)) return null;
   const stop = (fn) => (x) => { x.preventDefault(); x.stopPropagation(); fn(); };
   return h("div", { class: "row", style: "gap:6px;margin-top:4px" },
     h("a", { class: "btn ghost small", href: `#/event/${e.id}/settings` }, "Edit"),
     e.archived_at
       ? h("button", { class: "btn ghost small", onclick: stop(() => setArchived(e, false)) }, "Restore")
       : h("button", { class: "btn ghost small", onclick: stop(() => setArchived(e, true)) }, "Archive"),
-    myRole(e.org_id) === "admin" ? h("button", { class: "btn ghost small danger", onclick: stop(() => deleteEvent(e)) }, "Delete") : null);
+    canDelete(e) ? h("button", { class: "btn ghost small danger", onclick: stop(() => deleteEvent(e)) }, "Delete") : null);
 };
 const eventCard = (e) => {
   const org = S.orgs.find((o) => o.id === e.org_id);
@@ -987,8 +996,8 @@ async function garlandsView(org, body) {
 async function renderEventForm(orgId, ev) {
   const editing = !!ev;
   orgId = orgId || ev?.org_id;
-  if (!isLeader(orgId)) { app.replaceChildren(empty("Leaders only", "Ask a group admin to make you a leader so you can plan programs.")); return; }
-  const org = S.orgs.find((o) => o.id === orgId);
+  if (ev ? !canRun(ev) : !isLeader(orgId)) { app.replaceChildren(empty("Leaders only", "Ask a group admin to make you a leader so you can plan programs.")); return; }
+  const org = S.orgs.find((o) => o.id === orgId) || (ev?.org_name ? { name: ev.org_name } : undefined);
   let kind = ev?.kind || "Sunday Feast";
   const title = inp({ value: ev?.title || "", placeholder: "Optional: we'll use the type and date" });
   const local = ev?.starts_at ? new Date(new Date(ev.starts_at).getTime() - new Date(ev.starts_at).getTimezoneOffset() * 6e4).toISOString().slice(0, 16) : "";
@@ -1179,18 +1188,19 @@ async function renderEvent(id, tab) {
   const ev = await run(sb.from("events").select("*").eq("id", id).maybeSingle());
   if (!ev) { app.replaceChildren(h("div", { class: "pad" }, empty("This program isn't open to you", "It may be for members only, or it was deleted. Ask the organizer for an invite link to their group.", h("a", { class: "btn primary", href: "#/" }, "Go home")))); return; }
   const org = S.orgs.find((o) => o.id === ev.org_id);
-  const lead = isLeader(ev.org_id);
+  ev.org_name = org?.name || (await run(sb.rpc("org_public", { o: ev.org_id })).catch(() => []))?.[0]?.name || "Group";
+  const lead = canRun(ev);
   const on = partsOn(ev);
   const tabs = [["plan", "Plan"], ...[["prasadam", "Prasadam"], ["tasks", "Checklist"], ["teams", "Teams"], ["equipment", "Equipment"], ["guests", "Guests"], ["chat", "Chat"], ["saved", "Saved"]].filter(([k]) => on.includes(k))];
   if (lead) tabs.push(["settings", "Edit"]);
   const body = h("div", { class: "stack" });
   app.replaceChildren(
-    h("div", { class: "head" }, h("span", { class: "kick" }, h("a", { href: "#/org/" + ev.org_id, text: org?.name || "Group" }), ` · ${ev.kind}`), h("h1", { text: ev.title }),
+    h("div", { class: "head" }, h("span", { class: "kick" }, org ? h("a", { href: "#/org/" + ev.org_id, text: org.name }) : ev.org_name, ` · ${ev.kind}`), h("h1", { text: ev.title }),
       h("p", { class: "note", text: [fmtDate(ev.starts_at) + (ev.starts_at ? " · " + fmtTime(ev.starts_at) : ""), ev.venue, ev.city].filter(Boolean).join(" · ") }), rsvpCfg(ev).mainNote ? h("p", { style: "white-space:pre-line", text: rsvpCfg(ev).mainNote }) : null,
       lead ? h("div", { class: "row noprint", style: "gap:6px;margin-top:6px" },
         tab === "settings" ? null : h("a", { class: "btn primary small", href: `#/event/${id}/settings` }, "Edit program"),
         h("button", { class: "btn ghost small", onclick: () => setArchived(ev, !ev.archived_at) }, ev.archived_at ? "Restore from archive" : "Archive"),
-        myRole(ev.org_id) === "admin" ? h("button", { class: "btn ghost small danger", onclick: () => deleteEvent(ev, () => go("#/org/" + ev.org_id)) }, "Delete") : null) : null),
+        canDelete(ev) ? h("button", { class: "btn ghost small danger", onclick: () => deleteEvent(ev, () => go(inGroup(ev) ? "#/org/" + ev.org_id : "#/")) }, "Delete") : null) : null),
     h("nav", { class: "tabs", "aria-label": "Program sections" }, tabs.map(([k, l]) => h("a", { href: `#/event/${id}/${k}`, "aria-current": k === tab ? "page" : "false" }, l))), body);
   if (tab === "plan") await eventPlan(ev, body, lead);
   if (tab === "prasadam") await eventPrasadam(ev, body, lead);
@@ -1207,9 +1217,9 @@ async function renderEvent(id, tab) {
       h("div", { class: "row" },
         h("button", { class: "btn ghost", onclick: () => setArchived(ev, !ev.archived_at) }, ev.archived_at ? "Move out of archive" : "Archive program"),
         h("button", { class: "btn ghost", onclick: () => exportEvent(ev).catch(oops) }, "Download festival file"),
-        h("button", { class: "btn ghost", onclick: () => reuseEvent(ev).catch(oops) }, "Reuse as template"))));
-    app.append(h("div", { class: "panel", style: "margin-top:18px" }, h("h2", { text: "Delete program" }), h("p", { class: "note", text: "Removes the program with its checklist, teams, menu, RSVPs and chat. This cannot be undone." }),
-      h("button", { class: "btn ghost danger", onclick: () => deleteEvent(ev, () => go("#/org/" + ev.org_id)) }, "Delete program")));
+        isLeader(ev.org_id) ? h("button", { class: "btn ghost", onclick: () => reuseEvent(ev).catch(oops) }, "Reuse as template") : null)));
+    if (canDelete(ev)) app.append(h("div", { class: "panel", style: "margin-top:18px" }, h("h2", { text: "Delete program" }), h("p", { class: "note", text: "Removes the program with its checklist, teams, menu, RSVPs and chat. This cannot be undone." }),
+      h("button", { class: "btn ghost danger", onclick: () => deleteEvent(ev, () => go(inGroup(ev) ? "#/org/" + ev.org_id : "#/")) }, "Delete program")));
   }
 }
 const guestLink = (ev) => `${C.siteUrl || location.origin}/#/e/${ev.slug}`;
@@ -1330,15 +1340,40 @@ async function eventTeams(ev, body, lead) {
   const mem = await run(sb.from("org_members").select("user_id").eq("org_id", ev.org_id));
   const profs = mem.length ? await run(sb.from("profiles").select("id,name,status,busy_minutes,last_seen").in("id", mem.map((m) => m.user_id))) : [];
   const P = Object.fromEntries(profs.map((p) => [p.id, p]));
+  const admins = await run(sb.from("event_admins").select("*").eq("event_id", ev.id).order("created_at")).catch(() => null);
+  if (lead) body.append(festivalAdmins(ev, teams, admins));
   body.append(h("div", { class: "grid" }, teams.map((t) => {
+    const ta = (admins || []).filter((a) => a.team_id === t.id).map((a) => a.name);
     const leader = t.leader_id ? P[t.leader_id] : null; const [cls, label] = presence(leader);
     const card = h("div", { class: "card" }, h("h3", { text: t.name }),
       h("p", {}, h("strong", { text: "Leader: " }), leader ? h("span", {}, h("span", { class: "dot " + cls }), " ", leader.name, h("span", { class: "note", text: " · " + label })) : (t.leader_name || "Not chosen")),
+      ta.length ? h("p", {}, h("strong", { text: "Festival admin: " }), ta.join(", ")) : null,
       t.assistants ? h("p", {}, h("strong", { text: "Assistants: " }), t.assistants) : null, t.contact ? h("p", { class: "note", text: t.contact }) : null, t.notes ? h("p", { class: "note", text: t.notes }) : null);
     if (lead) card.append(h("button", { class: "btn ghost small", onclick: () => { card.replaceWith(teamForm(ev, t, profs)); } }, "Edit"));
     return card;
   })), lead ? teamForm(ev, null, profs) : null,
   h("div", { class: "panel" }, h("h2", { text: "Who's around" }), h("ul", { class: "list" }, profs.map((p) => { const [cls, label] = presence(p); return h("li", {}, h("span", { class: "dot " + cls }), h("span", { class: "grow", text: p.name || "Member" }), h("span", { class: "note", text: label })); }))));
+}
+// Festival admins: full control of this one program, nothing else in the group or the app.
+function festivalAdmins(ev, teams, admins) {
+  const box = h("div", { class: "panel", id: "festival-admins" }), may = canDelete(ev) || S.festivals.has(ev.id);
+  const canRemove = (a) => canDelete(ev) || (may && a.added_by === S.user.id);
+  if (!admins) { box.append(h("h2", { text: "Festival admins" }), h("p", { class: "note", text: "This section is being set up. Please check back soon." })); return box; }
+  const link = `${C.siteUrl || location.origin}/#/event/${ev.id}/plan`, T = Object.fromEntries(teams.map((t) => [t.id, t.name]));
+  const invite = (a) => `Hare Krishna ${a.name}! You are invited to be an admin for ${ev.title}. Please open this link and sign in with ${a.email}: ${link}`;
+  box.append(h("h2", { text: "Festival admins" }), h("p", { class: "note", text: "A festival admin can run this festival only: details, teams, checklist, prasadam, equipment, guests, RSVPs and chat. They can invite other admins to it. They can't delete it, or see the group's other programs, members or settings." }),
+    admins.length ? h("ul", { class: "list" }, admins.map((a) => h("li", {}, h("div", { class: "grow" }, h("strong", { text: a.name }), h("span", { class: "note", style: "display:block", text: [a.email, T[a.team_id] ? T[a.team_id] + " team" : null].filter(Boolean).join(" · ") })),
+      may ? h("button", { type: "button", class: "btn ghost small", onclick: () => copy(invite(a)) }, "Copy message") : null, may ? h("a", { class: "btn ghost small", href: wa(invite(a)), target: "_blank", rel: "noopener" }, "WhatsApp") : null,
+      canRemove(a) ? h("button", { type: "button", class: "btn ghost small danger", "aria-label": "Remove admin " + a.name, onclick: async () => { if (!confirm(`Remove ${a.name} as an admin of this festival? They lose access right away.`)) return; try { await run(sb.from("event_admins").delete().eq("id", a.id)); toast("Admin removed"); render(); } catch (e) { oops(e); } } }, "Remove") : null))) : h("p", { class: "note", text: "No festival admins yet." }));
+  if (!may) { box.append(h("p", { class: "note", text: "To add someone, ask the group's admin or a festival admin." })); return box; }
+  const name = inp({ required: true, maxlength: 200, placeholder: "Full name" }), email = inp({ type: "email", required: true, maxlength: 200, placeholder: "The email they sign in with" }), team = sel([["", "No particular team"], ...teams.map((t) => [t.id, t.name])], "");
+  box.append(h("form", { class: "f", onsubmit: async (e) => {
+    e.preventDefault(); const mail = email.value.trim().toLowerCase();
+    if (admins.some((a) => a.email === mail)) { toast("That email is already an admin of this festival"); return; }
+    const btn = e.submitter; if (btn) btn.disabled = true;
+    try { await run(sb.from("event_admins").insert({ event_id: ev.id, name: name.value.trim(), email: mail, team_id: team.value || null })); toast("Invited. Now send them the message"); render(); } catch (er) { oops(er); if (btn) btn.disabled = false; }
+  } }, h("h3", { text: "Invite a festival admin" }), h("div", { class: "two" }, field("Name", name), field("Email", email), field("Team (optional)", team)), h("p", { class: "note", text: "They must sign in with exactly this email. The app doesn't email them, so send them the message after you invite them." }), h("div", { class: "row" }, h("button", { class: "btn primary", type: "submit" }, "Invite admin"))));
+  return box;
 }
 function teamForm(ev, t, profs) {
   const name = inp({ required: true, value: t?.name || "", placeholder: "Kitchen, Parking, Kirtan…" });
@@ -1416,7 +1451,7 @@ function guestList(ev, rsvps, lead, checkinMode) {
       cb.onchange = async () => { try { await run(sb.from("rsvps").update({ checked_in: cb.checked }).eq("id", r.id)); r.checked_in = cb.checked; toast(cb.checked ? `${r.name} checked in` : "Check-in removed"); } catch (e) { oops(e); cb.checked = !cb.checked; } };
       const st = sel([["going", "Going"], ["maybe", "Maybe"], ["no", "Can't come"]], r.status || "going", { "aria-label": "Status for " + r.name, style: "width:auto;min-height:38px" });
       st.onchange = async () => { try { await run(sb.from("rsvps").update({ status: st.value }).eq("id", r.id)); r.status = st.value; } catch (e) { oops(e); } };
-      return h("li", {}, cb, h("div", { class: "grow" }, h("strong", { text: r.name }), h("span", { class: "note", style: "display:block", text: [`${num(r.adults)} adult${num(r.adults) === 1 ? "" : "s"}${num(r.kids) ? `, ${r.kids} child${num(r.kids) === 1 ? "" : "ren"}` : ""}`, r.contact, r.note, r.source === "organizer" ? "added by organizer" : null].filter(Boolean).join(" · ") }), waiverOf(ev) && isLeader(ev.org_id) && (r.status || "going") === "going" ? h("span", { class: "badge " + (r.signedForms ? "ok" : "red"), text: r.signedForms ? "Signed" : "Not signed" }) : null),
+      return h("li", {}, cb, h("div", { class: "grow" }, h("strong", { text: r.name }), h("span", { class: "note", style: "display:block", text: [`${num(r.adults)} adult${num(r.adults) === 1 ? "" : "s"}${num(r.kids) ? `, ${r.kids} child${num(r.kids) === 1 ? "" : "ren"}` : ""}`, r.contact, r.note, r.source === "organizer" ? "added by organizer" : null].filter(Boolean).join(" · ") }), waiverOf(ev) && lead && (r.status || "going") === "going" ? h("span", { class: "badge " + (r.signedForms ? "ok" : "red"), text: r.signedForms ? "Signed" : "Not signed" }) : null),
         checkinMode ? null : st,
         r.contact && /^[+\d][\d\s()-]{6,}$/.test(r.contact) ? h("a", { class: "btn ghost small", href: "https://wa.me/" + r.contact.replace(/\D/g, ""), target: "_blank", rel: "noopener", "aria-label": "WhatsApp " + r.name }, "WhatsApp") : null,
         S.logAdmin && !checkinMode ? h("button", { class: "btn ghost small", "aria-label": "Edit RSVP for " + r.name, onclick: (e) => { const li = e.target.closest("li"); li.replaceChildren(rsvpEditForm(ev, r, draw)); li.querySelector("input").focus(); } }, "Edit") : null,
@@ -1425,7 +1460,7 @@ function guestList(ev, rsvps, lead, checkinMode) {
   };
   q.oninput = draw; draw();
   return h("div", { class: "panel" }, h("div", { class: "spread" }, h("h2", { text: checkinMode ? "Check-in at the door" : "Guest list" }),
-    h("div", { class: "row" }, !isLeader(ev.org_id) && S.logAdmin ? null : checkinMode ? h("a", { class: "btn ghost small", href: `#/event/${ev.id}/guests` }, "Full guest list") : h("a", { class: "btn ghost small", href: `#/event/${ev.id}/guests?checkin=1` }, "Door check-in mode"),
+    h("div", { class: "row" }, checkinMode ? h("a", { class: "btn ghost small", href: `#/event/${ev.id}/guests` }, "Full guest list") : h("a", { class: "btn ghost small", href: `#/event/${ev.id}/guests?checkin=1` }, "Door check-in mode"),
       rsvps.length ? h("button", { class: "btn ghost small", onclick: () => copy(csv()) }, "Copy as spreadsheet") : null, h("button", { class: "btn ghost small", onclick: () => print() }, "Print"))),
     h("div", { style: "width:min(320px,100%)" }, q), chips, table);
 }
@@ -1525,7 +1560,7 @@ async function renderRsvpAdmin(id, q) {
     if (!ev) { app.replaceChildren(h("div", { class: "pad" }, empty("Program not found", "It may have been deleted.", h("a", { class: "btn primary", href: "#/rsvps" }, "All RSVPs")))); return; }
     const [rsvps, [org]] = await Promise.all([run(sb.from("rsvps").select("*").eq("event_id", id).order("created_at", { ascending: false })), run(sb.rpc("org_public", { o: ev.org_id }))]);
     const T = rsvpTotals(rsvps);
-    app.replaceChildren(h("div", { class: "head" }, h("span", { class: "kick" }, h("a", { href: "#/rsvps", text: "All RSVPs" }), ` · ${org?.name || ""}`), h("h1", { text: ev.title }), h("p", { class: "note", text: guestWhen(ev) })),
+    app.replaceChildren(h("div", { class: "head" }, h("span", { class: "kick" }, h("a", { href: "#/rsvps", text: "All RSVPs" }), ` · ${org?.name || ""}`), h("h1", { text: ev.title }), h("p", { class: "note", text: guestWhen(ev) }), h("div", { class: "row" }, h("a", { class: "btn ghost small", href: `#/event/${id}/plan` }, "Open the full program"))),
       h("div", { class: "stack" }, h("div", { class: "stats" }, stat(T.going, `going (${T.adults} adults, ${T.kids} children)`), stat(T.maybe, "maybe"), stat(T.no, "can't come")),
         guestList(ev, rsvps, true, false), h("div", { class: "panel" }, h("h2", { text: "Add an RSVP" }), quickRsvpForm(ev, () => render())), rsvpPanel(ev, q.get("edit") === "1")));
     return;
@@ -1632,7 +1667,7 @@ async function waiverPanel(ev, rsvps, lead) {
       live || signed.length ? h("div", { class: "stack" }, h("h3", { text: "Signed forms" }), h("p", { class: "note", text: `${signed.length} signed. ${adults} adult${adults === 1 ? "" : "s"} coming. Each adult needs their own signature, so send the signing link to others in the same party.` }), signed.length ? signedList(signed) : null) : null);
   };
   const edit = () => {
-    const ctx = () => ({ state: st.value, stateName: WV.STATES[st.value] || "your state", group: org?.name || "the organizers" });
+    const ctx = () => ({ state: st.value, stateName: WV.STATES[st.value] || "your state", group: org?.name || ev.org_name || "the organizers" });
     const chosen = new Map((cur?.docs || []).map((d) => [d.id, { ...d }]));
     const st = sel([["", "Choose the state"], ...Object.entries(WV.STATES)], cur?.state || stateFrom(ev.address, ev.city, org?.city));
     const lists = h("div", { class: "stack" }), rule = h("p", { class: "info" });
@@ -1726,7 +1761,7 @@ async function renderGuest(slug, q) {
       h("div", { class: "row" }, h("a", { class: "btn primary", href: "#rsvp", onclick: (e) => { e.preventDefault(); document.getElementById("rsvp").scrollIntoView({ behavior: "smooth" }); } }, "RSVP"),
         where ? h("a", { class: "btn ghost on-blue", href: "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(where), target: "_blank", rel: "noopener" }, "Directions") : null,
         ev.starts_at ? h("a", { class: "btn ghost on-blue", href: icsFor(ev), download: "festival.ics" }, "Add to calendar") : null,
-        isLeader(ev.org_id) || S.logAdmin ? h("a", { class: "btn ghost on-blue", href: isLeader(ev.org_id) ? `#/event/${ev.id}/guests?edit=1` : `#/rsvps/${ev.id}?edit=1` }, "Edit RSVP page") : null)),
+        S.user && canRun(ev) ? h("a", { class: "btn ghost on-blue", href: `#/event/${ev.id}/guests?edit=1` }, "Edit RSVP page") : null)),
     h("div", { class: "cols", style: "margin-top:20px" },
       h("div", { class: "stack" },
         ev.description ? h("div", { class: "panel" }, h("h2", { text: "About" }), h("p", { style: "white-space:pre-line", text: ev.description })) : null,
@@ -1866,7 +1901,7 @@ async function savedList(body, { org_id, event_id }) {
         h("button", { class: "btn ghost small danger", onclick: async () => { try { await run(sb.from("saves").delete().eq("id", s.id)); render(); } catch (e) { oops(e); } } }, "Remove")))) : [h("p", { class: "note", text: "Nothing saved here yet." })]));
   };
   draw();
-  body.append(h("div", { class: "spread" }, h("h2", { text: "Saved" }), h("a", { class: "btn primary", href: "#/save" }, "+ Save something")), chips, grid);
+  body.append(h("div", { class: "spread" }, h("h2", { text: "Saved" }), S.orgs.some((o) => o.id === org_id) ? h("a", { class: "btn primary", href: "#/save" }, "+ Save something") : null), chips, grid);
 }
 
 // ---------- recipes ----------
@@ -2141,7 +2176,7 @@ async function renderCalendar() {
   const city = inp({ type: "search", placeholder: "Filter by city or name", "aria-label": "Filter programs", value: "" });
   const list = h("div", { class: "grid" });
   const draw = () => { const t = city.value.toLowerCase().trim(); const l = all.filter((e) => !t || `${e.city || ""} ${e.title} ${e.venue || ""}`.toLowerCase().includes(t));
-    list.replaceChildren(...(l.length ? l.map((e) => { const ext = e.settings?.external, link = e.settings?.link; const mineEv = S.orgs.some((o) => o.id === e.org_id);
+    list.replaceChildren(...(l.length ? l.map((e) => { const ext = e.settings?.external, link = e.settings?.link; const mineEv = inGroup(e) || S.festivals.has(e.id);
       return h("div", { class: "card" }, h("span", { class: "kick", text: ext ? "Outside event" : e.kind }), h("h3", { text: e.title }), h("span", { class: "note", text: `${fmtDate(e.starts_at)} · ${fmtTime(e.starts_at)}` }), h("span", { class: "note", text: [e.venue, e.city].filter(Boolean).join(", ") }),
         h("div", { class: "row" }, !ext && (e.visibility === "public" || e.visibility === "unlisted") ? h("a", { class: "btn primary small", href: "#/e/" + e.slug }, "RSVP") : null, mineEv && !ext ? h("a", { class: "btn ghost small", href: "#/event/" + e.id }, "Open") : null, link ? h("a", { class: "btn ghost small", href: link, target: "_blank", rel: "noopener" }, "Web page") : null,
           S.user ? h("button", { class: "btn ghost small", onclick: () => saveItem({ title: e.title, url: link || (e.slug ? guestLink(e) : null), note: `${fmtDate(e.starts_at)} ${fmtTime(e.starts_at)} · ${[e.venue, e.city].filter(Boolean).join(", ")}`, category: "Local temples and events" }) }, "Save") : null)); })
@@ -2324,8 +2359,8 @@ async function buildBundle(ev, withGuests) {
     run(sb.from("saves").select("url,title,note,category,share_with,created_at").eq("event_id", ev.id)),
   ]);
   const teamName = Object.fromEntries(teams.map((t) => [t.id, t.name]));
-  const org = S.orgs.find((o) => o.id === ev.org_id);
-  const { id, org_id, slug, created_by, ...evCopy } = ev;
+  const org = S.orgs.find((o) => o.id === ev.org_id) || { name: ev.org_name };
+  const { id, org_id, slug, created_by, org_name, ...evCopy } = ev;
   return {
     format: ARCHIVE_FORMAT, version: 1, exported_at: new Date().toISOString(), group: org?.name || null,
     event: evCopy,
