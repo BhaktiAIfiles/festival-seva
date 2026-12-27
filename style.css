@@ -178,3 +178,12 @@ table,.btn,.badge,.kick{overflow-wrap:break-word}
 @media(max-width:480px){.panel{padding:16px 14px}th,td{padding:8px 5px}td{overflow-wrap:anywhere}#nav a{padding:8px 9px}}
 @media(max-width:600px){.fab{width:52px;padding:0;font-size:0}.fab::before{content:"?";font-size:24px}}
 @media(max-width:480px){#nav{gap:0;justify-content:space-between}#nav a{font-size:14px;padding:10px 6px}}
+/* disclaimers and sign off */
+.waiver{display:grid;gap:10px;border:1px solid var(--line);border-radius:14px;padding:14px}
+.waiver-text{white-space:pre-line;max-height:260px;overflow-y:auto;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-size:16px;font-weight:400;line-height:1.5}
+.waiver-text.bold{font-weight:700;font-size:17px;max-height:none}
+.waiver summary{cursor:pointer;min-height:44px;display:flex;align-items:center;color:var(--blue);font-weight:600}
+[hidden]{display:none!important}
+@media print{.waiver-text{max-height:none;overflow:visible}}
+.guest-hero ~ * .waiver-text,.guest-hero ~ form .waiver-text{max-height:none}
+.guest-hero .main-note{white-space:pre-line;color:#fffdf8;border-left:3px solid var(--gold);padding-left:12px}

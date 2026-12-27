@@ -1,5 +1,6 @@
 // Festival Seva — single-page app (static) backed by Supabase.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import * as WV from "./waivers.js?v=26";
 
 const C = window.FS_CONFIG || {};
 const configured = !!(C.supabaseUrl && C.supabaseAnonKey);
@@ -279,7 +280,7 @@ function drawWho() {
     g.onchange = () => { if (g.value) go("#/org/" + g.value); };
     who.append(g);
   }
-  if (S.logAdmin) who.append(h("a", { href: "#/activity", class: "btn small ghost on-blue", title: "Visitors, sign-ins and sign-ups" }, "Activity log"));
+  if (S.logAdmin) who.append(h("a", { href: "#/rsvps", class: "btn small ghost on-blue", title: "Edit RSVPs in any program" }, "RSVPs"), h("a", { href: "#/activity", class: "btn small ghost on-blue", title: "Visitors, sign-ins and sign-ups" }, "Activity log"));
   who.append(h("a", { href: "#/account", style: "color:#fffdf8;font-weight:600;text-decoration:none", title: "My account" }, (S.profile?.name || "Account").split(" ")[0]), h("span", { class: "dot " + cls, title: "My status" }), s, h("button", { class: "btn small ghost on-blue", onclick: async () => { gisOff(); await sb.auth.signOut(); S.user = null; drawWho(); go("#/signin"); } }, "Sign out"));
 }
 setInterval(() => { if (S.user && sb) sb.from("profiles").update({ last_seen: new Date().toISOString() }).eq("id", S.user.id).then(() => {}); }, 120e3);
@@ -320,7 +321,7 @@ async function drawPage() {
   document.querySelectorAll("#nav a").forEach((a) => a.setAttribute("aria-current", (a.getAttribute("href") === "#/" + top || (top === "" && a.getAttribute("href") === "#/")) ? "page" : "false"));
   if (!sb) return renderSetup();
   try {
-    if (top === "e") return await renderGuest(parts[1]);
+    if (top === "e") return await renderGuest(parts[1], q);
     if (top === "recipes") return await renderRecipes(q);
     if (top === "recipe") return await renderRecipe(parts[1]);
     if (top === "recipe-new") return await renderRecipeForm(null);
@@ -340,6 +341,7 @@ async function drawPage() {
     if (top === "inbox") return await renderInbox();
     if (top === "archive") return await renderArchive();
     if (top === "account") return await renderAccount(q);
+    if (top === "rsvps") return await renderRsvpAdmin(parts[1], q);
     if (top === "activity") return await renderActivity(q);
     return await renderHome();
   } catch (e) {
@@ -510,7 +512,7 @@ function rsvpHome(evs, rs, gq) {
       list.length ? h("p", { class: "note", text: "Latest: " + list.slice(0, 3).map((r) => `${r.name}${people(r) > 1 ? " +" + (people(r) - 1) : ""}`).join(", ") }) : h("p", { class: "note", text: open ? "No replies yet. Share the guest page to collect RSVPs." : "No replies yet. Add RSVPs yourself, or make the program public or unlisted to share a guest page." }),
       h("div", { class: "row" }, h("a", { class: "btn ghost small", href: `#/event/${ev.id}/guests` }, "Guest list"), h("button", { class: "btn ghost small", onclick: () => { addBox.hidden = !addBox.hidden; } }, "+ Add RSVP"),
         open ? h("button", { class: "btn ghost small", onclick: () => copy(guestLink(ev)) }, "Copy link") : null,
-        open ? h("a", { class: "btn ghost small", href: wa(`Hare Krishna! You're invited: ${ev.title}, ${fmtDate(ev.starts_at)} ${fmtTime(ev.starts_at)}. Please RSVP: ${guestLink(ev)}`), target: "_blank", rel: "noopener" }, "WhatsApp") : null,
+        open ? h("a", { class: "btn ghost small", href: wa(`Hare Krishna! You're invited: ${ev.title}, ${guestWhen(ev)}. Please RSVP: ${guestLink(ev)}`), target: "_blank", rel: "noopener" }, "WhatsApp") : null,
         h("a", { class: "btn ghost small", href: `#/event/${ev.id}/guests?checkin=1` }, "Check-in")),
       addBox);
     addBox.append(quickRsvpForm(ev, () => render()));
@@ -599,8 +601,9 @@ async function renderOrg(id, tab) {
   if (tab === "garlands") await garlandsView(org, body);
   if (tab === "saved") await savedList(body, { org_id: id });
   if (tab === "archive") {
-    if (admin) body.append(h("div", { class: "panel" }, h("h2", { text: "Back up the whole group" }), h("p", { class: "note", text: "Everything is saved online automatically. This also gives you your own copy on your computer: every program, checklist, team, RSVP, recipe on menus, chat, saved link, supplier, garland size and donation method." }),
+    if (admin) body.append(h("div", { class: "panel" }, h("h2", { text: "Back up the whole group" }), h("p", { class: "note", text: "Everything is saved online automatically. This also gives you your own copy on your computer: every program, checklist, team, RSVP, recipe on menus, chat, saved link, supplier, garland size, donation method and signed form." }),
       h("button", { class: "btn primary", onclick: () => exportGroup(id).catch(oops) }, "Download group backup")));
+    if (lead) { const s = await run(sb.from("waiver_signatures").select("*").eq("org_id", id).order("signed_at", { ascending: false }).limit(2000)).catch(() => []); if (s.length) body.append(h("div", { class: "panel" }, h("h2", { text: "Signed forms" }), h("p", { class: "note", text: "Every disclaimer signed for this group's programs, including programs that were deleted." }), signedList(s))); }
     await archiveList(body, [id]);
   }
 }
@@ -996,6 +999,7 @@ async function renderEventForm(orgId, ev) {
   const setting = sel([["urban", "City (good transit)"], ["suburban", "Suburban"], ["rural", "Rural (most people drive)"]], ev?.setting || "suburban");
   const vis = sel([["public", "Public: on the festival calendar"], ["unlisted", "Unlisted: anyone with the link"], ["members", "Members of the group"], ["private", "Private: leaders only"]], ev?.visibility || "members");
   const desc = h("textarea", { placeholder: "What guests should know: program schedule, what to bring, dress, parking.", value: ev?.description || "" });
+  const mainNote = h("textarea", { rows: 2, maxlength: 500, placeholder: "For example: Doors open at 5:30. Please bring a chair.", value: ev?.settings?.rsvp?.mainNote || "" });
   const hot = h("input", { type: "checkbox", checked: ev?.settings?.hot || null });
   const onNow = partsOn(ev);
   const partBoxes = PARTS.map(([k, l, d]) => [k, h("input", { type: "checkbox", checked: onNow.includes(k) || null })]);
@@ -1003,7 +1007,7 @@ async function renderEventForm(orgId, ev) {
     h("div", { class: "row", style: "gap:6px" }, h("button", { type: "button", class: "btn ghost small", onclick: () => partBoxes.forEach(([, b]) => (b.checked = true)) }, "All"), h("button", { type: "button", class: "btn ghost small", onclick: () => partBoxes.forEach(([, b]) => (b.checked = false)) }, "None")));
   const chosenParts = () => partBoxes.filter(([, b]) => b.checked).map(([k]) => k);
   const draftKey = "fs_draft_event_" + orgId;
-  const F = { title, when, hours, venue, address, city, expected, kids, setting, vis, desc };
+  const F = { title, when, hours, venue, address, city, expected, kids, setting, vis, desc, mainNote };
   let restored = false;
   if (!editing) { try { const d = JSON.parse(localStorage.getItem(draftKey) || "null"); if (d) { for (const [k, el] of Object.entries(F)) if (d[k] != null) el.value = d[k]; if (d.kind) kind = d.kind; hot.checked = !!d.hot; restored = true; } } catch {} }
   const saveDraft = () => { if (editing) return; try { localStorage.setItem(draftKey, JSON.stringify({ ...Object.fromEntries(Object.entries(F).map(([k, el]) => [k, el.value])), kind, hot: hot.checked, at: Date.now() })); } catch {} };
@@ -1072,7 +1076,7 @@ async function renderEventForm(orgId, ev) {
         const g = (!editing || city.value !== ev.city) ? await geocode(city.value).catch(() => null) : null;
         const autoTitle = kind + (when.value ? " · " + new Date(when.value).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "");
         const parts = chosenParts();
-        const row = { org_id: orgId, kind, title: title.value.trim() || autoTitle, starts_at: when.value ? new Date(when.value).toISOString() : null, hours: num(hours.value) || 3, venue: venue.value.trim() || null, address: address.value.trim() || null, city: city.value.trim() || null, expected: Math.max(0, Math.round(num(expected.value))), kids_pct: Math.round(num(kids.value)), setting: setting.value, visibility: vis.value, description: desc.value.trim() || null, fasting: FASTING[kind] || null, settings: { ...(ev?.settings || {}), hot: hot.checked, parts }, ...(g ? { lat: g.lat, lng: g.lng } : {}) };
+        const row = { org_id: orgId, kind, title: title.value.trim() || autoTitle, starts_at: when.value ? new Date(when.value).toISOString() : null, hours: num(hours.value) || 3, venue: venue.value.trim() || null, address: address.value.trim() || null, city: city.value.trim() || null, expected: Math.max(0, Math.round(num(expected.value))), kids_pct: Math.round(num(kids.value)), setting: setting.value, visibility: vis.value, description: desc.value.trim() || null, fasting: FASTING[kind] || null, settings: { ...(ev?.settings || {}), hot: hot.checked, parts, ...(mainNote.value.trim() || ev?.settings?.rsvp ? { rsvp: { ...(ev?.settings?.rsvp || {}), mainNote: mainNote.value.trim() } } : {}) }, ...(g ? { lat: g.lat, lng: g.lng } : {}) };
         if (editing) { await run(sb.from("events").update(row).eq("id", ev.id)); toast("Saved"); go("#/event/" + ev.id); return; }
         const made = await run(sb.from("events").insert(row).select().single());
         if (parts.includes("tasks")) await run(sb.from("tasks").insert(starterTasks(made)));
@@ -1083,12 +1087,12 @@ async function renderEventForm(orgId, ev) {
     } },
       h("fieldset", { class: "panel" }, h("legend", { text: "1. What kind of program?" }), kindBox, ownBox, bookBox),
       h("fieldset", { class: "panel" }, h("legend", { text: "2. When and where (all optional)" }), field("Title", title), h("div", { class: "two" }, field("Starts", when), field("Hours long", hours)),
-        h("div", { class: "two" }, field("Venue", venue), field("Address", address), field("City", city)),
+        h("div", { class: "two" }, field("Venue", venue), field("Address", address), field("City", city)), field("Note (optional)", mainNote, "Shown with the date and place, on the program and on the RSVP page."),
         h("div", { class: "row" }, h("button", { type: "button", class: "btn ghost", onclick: () => checkDate().catch(oops) }, "Check date, clashes and weather")), checkOut),
       h("fieldset", { class: "panel" }, h("legend", { text: "3. How many people? (optional)" }), h("div", { class: "two" }, field("Expected guests", expected), field("Children (%)", kids), field("Setting", setting)),
         h("label", { class: "check" }, hot, "Hot weather or outdoors in summer (more water)"), preview),
       h("fieldset", { class: "panel" }, h("legend", { text: "4. What does this program need?" }), h("p", { class: "note", text: "Everything is optional. Switch on only the parts you want; you can change this any time with Edit program." }), partsField),
-      h("fieldset", { class: "panel" }, h("legend", { text: "5. Who can see it?" }), field("Visibility", vis), field("Description for guests", desc)),
+      h("fieldset", { class: "panel" }, h("legend", { text: "5. Who can see it?" }), field("Visibility", vis), field("Description for guests", desc), h("p", { class: "note", text: "Need guests to sign a disclaimer? After saving, open the program's Guests tab and choose Disclaimer and sign off." })),
       h("div", { class: "row" }, h("button", { class: "btn primary", type: "submit" }, editing ? "Save changes" : "Create program"), h("a", { class: "btn ghost", href: editing ? "#/event/" + ev.id : "#/org/" + orgId }, "Cancel"))));
 }
 // ---------- program parts, readiness lights and progress ----------
@@ -1182,7 +1186,7 @@ async function renderEvent(id, tab) {
   const body = h("div", { class: "stack" });
   app.replaceChildren(
     h("div", { class: "head" }, h("span", { class: "kick" }, h("a", { href: "#/org/" + ev.org_id, text: org?.name || "Group" }), ` · ${ev.kind}`), h("h1", { text: ev.title }),
-      h("p", { class: "note", text: [fmtDate(ev.starts_at) + (ev.starts_at ? " · " + fmtTime(ev.starts_at) : ""), ev.venue, ev.city].filter(Boolean).join(" · ") }),
+      h("p", { class: "note", text: [fmtDate(ev.starts_at) + (ev.starts_at ? " · " + fmtTime(ev.starts_at) : ""), ev.venue, ev.city].filter(Boolean).join(" · ") }), rsvpCfg(ev).mainNote ? h("p", { style: "white-space:pre-line", text: rsvpCfg(ev).mainNote }) : null,
       lead ? h("div", { class: "row noprint", style: "gap:6px;margin-top:6px" },
         tab === "settings" ? null : h("a", { class: "btn primary small", href: `#/event/${id}/settings` }, "Edit program"),
         h("button", { class: "btn ghost small", onclick: () => setArchived(ev, !ev.archived_at) }, ev.archived_at ? "Restore from archive" : "Archive"),
@@ -1239,7 +1243,7 @@ async function eventPlan(ev, body, lead) {
     ev.visibility !== "private" && ev.visibility !== "members" ? h("div", { class: "panel" }, h("h2", { text: "Guest page" }), h("p", { class: "note", text: "Share this link for RSVPs, questions and giving." }),
       h("p", { style: "word-break:break-all;font-weight:600", text: guestLink(ev) }),
       h("div", { class: "row" }, h("button", { class: "btn ghost small", onclick: () => copy(guestLink(ev)) }, "Copy link"), h("a", { class: "btn ghost small", href: "#/e/" + ev.slug }, "Open guest page"),
-        h("a", { class: "btn ghost small", href: wa(`Hare Krishna! You're invited: ${ev.title}, ${fmtDate(ev.starts_at)} ${fmtTime(ev.starts_at)}. Details and RSVP: ${guestLink(ev)}`), target: "_blank", rel: "noopener" }, "Share on WhatsApp")))
+        h("a", { class: "btn ghost small", href: wa(`Hare Krishna! You're invited: ${ev.title}, ${guestWhen(ev)}. Details and RSVP: ${guestLink(ev)}`), target: "_blank", rel: "noopener" }, "Share on WhatsApp")))
       : h("p", { class: "note", text: "This program is " + ev.visibility + ". Make it public or unlisted in Settings to get a guest page." }));
 }
 const tr = (a, b) => h("tr", {}, h("th", { scope: "row", text: a, style: "text-transform:none;font-size:15px;color:inherit;letter-spacing:0" }), h("td", { text: b }));
@@ -1361,6 +1365,8 @@ async function eventGuests(ev, body, lead) {
   body.append(
     h("div", { class: "stats" }, stat(T.going, `going (${T.adults} adults, ${T.kids} children)`), stat(T.maybe, "maybe"), stat(T.no, "can't come"), stat(`${T.checked}/${T.going}`, "checked in"), stat(qs.filter((q) => !q.answer).length, "questions waiting")),
     h("div", { class: "panel" }, h("h2", { text: "Add an RSVP" }), h("p", { class: "note", text: "For phone calls, WhatsApp replies and walk-ins at the door." }), quickRsvpForm(ev, () => render())),
+    lead && !checkinMode ? rsvpPanel(ev, parse().q.get("edit") === "1") : null,
+    await waiverPanel(ev, rsvps, lead),
     guestList(ev, rsvps, lead, checkinMode),
     qs.length ? h("div", { class: "panel" }, h("h2", { text: "Guest questions" }), h("p", { class: "note", text: "The guest helper sends you anything it can't answer from the FAQ." }),
       h("ul", { class: "list" }, qs.map((q) => {
@@ -1377,6 +1383,25 @@ async function eventGuests(ev, body, lead) {
   const ch = sb.channel("guests-" + ev.id).on("postgres_changes", { event: "INSERT", schema: "public", table: "rsvps", filter: `event_id=eq.${ev.id}` }, (p) => { toast(`New RSVP: ${p.new.name}`); liveRefresh(); }).subscribe();
   S.live.push(ch);
 }
+// Site admins can correct every detail of an RSVP.
+function rsvpEditForm(ev, r, done) {
+  const name = inp({ value: r.name || "", required: true, maxlength: 200 }), contact = inp({ value: r.contact || "" }), note = h("textarea", { value: r.note || "", rows: 2 });
+  const adults = inp({ type: "number", min: 0, max: 200, step: 1, value: num(r.adults) }), kids = inp({ type: "number", min: 0, max: 200, step: 1, value: num(r.kids) });
+  const st = sel([["going", "Going"], ["maybe", "Maybe"], ["no", "Can't come"]], r.status || "going"), src = sel([["guest", "The guest"], ["organizer", "An organizer"]], r.source || "guest");
+  const at = h("input", { type: "datetime-local", required: true, value: toLocal(r.created_at) }), here = h("input", { type: "checkbox", checked: r.checked_in || null });
+  return h("form", { class: "f waiver", style: "flex:1 1 100%", onsubmit: async (e) => {
+    e.preventDefault(); const btn = e.submitter; if (btn) btn.disabled = true;
+    try {
+      const row = { name: name.value.trim(), contact: contact.value.trim() || null, note: note.value.trim() || null, adults: Math.round(num(adults.value)), kids: Math.round(num(kids.value)), status: st.value, source: src.value, checked_in: here.checked };
+      if (at.value !== toLocal(r.created_at)) row.created_at = new Date(at.value).toISOString();
+      const saved = await run(sb.from("rsvps").update(row).eq("id", r.id).select().single());
+      Object.assign(r, saved); toast("RSVP saved"); render();
+    } catch (er) { oops(er); if (btn) btn.disabled = false; }
+  } }, h("h3", { text: "Edit RSVP" }), h("div", { class: "two" }, field("Name", name), field("Phone or email", contact)), h("div", { class: "two" }, field("Answer", st), field("Adults", adults), field("Children", kids)), field("Note", note),
+    h("div", { class: "two" }, field("RSVP received", at), field("Added by", src)), h("label", { class: "check" }, here, "Checked in"),
+    r.signedForms ? h("p", { class: "note", text: "This guest signed a form. Editing the RSVP does not change the signed form, which stays as they signed it." }) : null,
+    h("div", { class: "row" }, h("button", { class: "btn primary", type: "submit" }, "Save RSVP"), h("button", { type: "button", class: "btn ghost", onclick: () => { S.typing = false; done(); } }, "Cancel")));
+}
 function guestList(ev, rsvps, lead, checkinMode) {
   let filter = checkinMode ? "going" : "all";
   const q = inp({ type: "search", placeholder: "Find a guest", "aria-label": "Find a guest" });
@@ -1391,15 +1416,16 @@ function guestList(ev, rsvps, lead, checkinMode) {
       cb.onchange = async () => { try { await run(sb.from("rsvps").update({ checked_in: cb.checked }).eq("id", r.id)); r.checked_in = cb.checked; toast(cb.checked ? `${r.name} checked in` : "Check-in removed"); } catch (e) { oops(e); cb.checked = !cb.checked; } };
       const st = sel([["going", "Going"], ["maybe", "Maybe"], ["no", "Can't come"]], r.status || "going", { "aria-label": "Status for " + r.name, style: "width:auto;min-height:38px" });
       st.onchange = async () => { try { await run(sb.from("rsvps").update({ status: st.value }).eq("id", r.id)); r.status = st.value; } catch (e) { oops(e); } };
-      return h("li", {}, cb, h("div", { class: "grow" }, h("strong", { text: r.name }), h("span", { class: "note", style: "display:block", text: [`${num(r.adults)} adult${num(r.adults) === 1 ? "" : "s"}${num(r.kids) ? `, ${r.kids} child${num(r.kids) === 1 ? "" : "ren"}` : ""}`, r.contact, r.note, r.source === "organizer" ? "added by organizer" : null].filter(Boolean).join(" · ") })),
+      return h("li", {}, cb, h("div", { class: "grow" }, h("strong", { text: r.name }), h("span", { class: "note", style: "display:block", text: [`${num(r.adults)} adult${num(r.adults) === 1 ? "" : "s"}${num(r.kids) ? `, ${r.kids} child${num(r.kids) === 1 ? "" : "ren"}` : ""}`, r.contact, r.note, r.source === "organizer" ? "added by organizer" : null].filter(Boolean).join(" · ") }), waiverOf(ev) && isLeader(ev.org_id) && (r.status || "going") === "going" ? h("span", { class: "badge " + (r.signedForms ? "ok" : "red"), text: r.signedForms ? "Signed" : "Not signed" }) : null),
         checkinMode ? null : st,
         r.contact && /^[+\d][\d\s()-]{6,}$/.test(r.contact) ? h("a", { class: "btn ghost small", href: "https://wa.me/" + r.contact.replace(/\D/g, ""), target: "_blank", rel: "noopener", "aria-label": "WhatsApp " + r.name }, "WhatsApp") : null,
+        S.logAdmin && !checkinMode ? h("button", { class: "btn ghost small", "aria-label": "Edit RSVP for " + r.name, onclick: (e) => { const li = e.target.closest("li"); li.replaceChildren(rsvpEditForm(ev, r, draw)); li.querySelector("input").focus(); } }, "Edit") : null,
         lead && !checkinMode ? h("button", { class: "btn ghost small", "aria-label": "Remove " + r.name, onclick: async () => { if (!confirm(`Remove ${r.name}'s RSVP?`)) return; try { await run(sb.from("rsvps").delete().eq("id", r.id)); render(); } catch (e) { oops(e); } } }, "×") : null);
     })) : h("p", { class: "note", text: rsvps.length ? "No guests match." : "No RSVPs yet." }));
   };
   q.oninput = draw; draw();
   return h("div", { class: "panel" }, h("div", { class: "spread" }, h("h2", { text: checkinMode ? "Check-in at the door" : "Guest list" }),
-    h("div", { class: "row" }, checkinMode ? h("a", { class: "btn ghost small", href: `#/event/${ev.id}/guests` }, "Full guest list") : h("a", { class: "btn ghost small", href: `#/event/${ev.id}/guests?checkin=1` }, "Door check-in mode"),
+    h("div", { class: "row" }, !isLeader(ev.org_id) && S.logAdmin ? null : checkinMode ? h("a", { class: "btn ghost small", href: `#/event/${ev.id}/guests` }, "Full guest list") : h("a", { class: "btn ghost small", href: `#/event/${ev.id}/guests?checkin=1` }, "Door check-in mode"),
       rsvps.length ? h("button", { class: "btn ghost small", onclick: () => copy(csv()) }, "Copy as spreadsheet") : null, h("button", { class: "btn ghost small", onclick: () => print() }, "Print"))),
     h("div", { style: "width:min(320px,100%)" }, q), chips, table);
 }
@@ -1410,7 +1436,7 @@ function answerFrom(ev, question) {
   const qw = words(question); if (!qw.length) return null;
   const facts = [
     ...(ev.faq || []).map((f) => ({ k: f.q + " " + f.a, a: f.a })),
-    { k: "when time date start begin day", a: ev.starts_at ? `${fmtDate(ev.starts_at)} at ${fmtTime(ev.starts_at)}, for about ${ev.hours} hours.` : null },
+    { k: "when time date start begin day", a: ev.starts_at ? `${guestWhen(ev)}, for about ${ev.hours} hours.` : null },
     { k: "where address location venue place directions map", a: [ev.venue, ev.address, ev.city].filter(Boolean).join(", ") || null },
     { k: "fast fasting eat food prasadam feast meal dinner lunch", a: ev.fasting ? ev.fasting + " Prasadam (sanctified vegetarian food) is served to all guests." : "Prasadam (sanctified vegetarian food) is served to all guests." },
     { k: "cost price ticket free pay entry", a: "Check the program details above; most programs are free and donations are welcome." },
@@ -1426,36 +1452,302 @@ function icsFor(ev) {
   const txt = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Festival Seva//EN", "BEGIN:VEVENT", `UID:${ev.id}@festivalseva`, `DTSTAMP:${d(new Date())}`, `DTSTART:${d(ev.starts_at)}`, `DTEND:${d(end)}`, `SUMMARY:${ev.title}`, `LOCATION:${[ev.venue, ev.address, ev.city].filter(Boolean).join(", ")}`, `URL:${guestLink(ev)}`, "END:VEVENT", "END:VCALENDAR"].join("\r\n");
   return URL.createObjectURL(new Blob([txt], { type: "text/calendar" }));
 }
-async function renderGuest(slug) {
+// ---------- RSVP page settings ----------
+// Organizers choose how dates look and what the form asks. Kept in events.settings.rsvp; blanks mean the usual page.
+const DATE_LOOKS = {
+  short: [{ weekday: "short", month: "short", day: "numeric", year: "numeric" }, "en-US"], long: [{ weekday: "long", month: "long", day: "numeric", year: "numeric" }, "en-US"],
+  dayfirst: [{ weekday: "long", day: "numeric", month: "long", year: "numeric" }, "en-GB"], us: [{ month: "2-digit", day: "2-digit", year: "numeric" }, "en-US"], intl: [{ day: "2-digit", month: "2-digit", year: "numeric" }, "en-GB"],
+};
+const rsvpCfg = (ev) => ({ look: "short", clock: "12", showEnd: false, closes: null, heading: "", intro: "", button: "", mainNote: "", maybe: true, contact: "optional", adults: true, kids: true, note: true, ...(ev?.settings?.rsvp || {}) });
+const rsvpClosed = (ev) => { const c = rsvpCfg(ev).closes; return !!c && new Date(c).getTime() <= Date.now(); };
+const lookDate = (d, look) => { const [o, l] = DATE_LOOKS[look] || DATE_LOOKS.short; return d.toLocaleDateString(l, o); };
+const lookTime = (d, clock) => clock === "24" ? d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+const guestWhen = (ev, c = rsvpCfg(ev)) => {
+  if (!ev.starts_at) return "Date to be announced";
+  const a = new Date(ev.starts_at), b = new Date(a.getTime() + (num(ev.hours) || 3) * 36e5), end = a.toDateString() === b.toDateString() ? lookTime(b, c.clock) : `${lookDate(b, c.look)}, ${lookTime(b, c.clock)}`;
+  return `${lookDate(a, c.look)} · ${lookTime(a, c.clock)}${c.showEnd ? " to " + end : ""}`;
+};
+const toLocal = (iso) => iso ? new Date(new Date(iso).getTime() - new Date(iso).getTimezoneOffset() * 6e4).toISOString().slice(0, 16) : "";
+function rsvpPanel(ev, open) {
+  const box = h("div", { class: "panel", id: "rsvp-edit" });
+  const view = () => {
+    const c = rsvpCfg(ev);
+    box.replaceChildren(h("div", { class: "spread" }, h("h2", { text: "RSVP page" }), h("span", { class: "badge " + (rsvpClosed(ev) ? "red" : "ok"), text: rsvpClosed(ev) ? "Closed" : "Open" })),
+      h("p", { text: guestWhen(ev) }), h("p", { class: "note", text: c.closes ? `RSVPs ${rsvpClosed(ev) ? "closed" : "close"} ${lookDate(new Date(c.closes), c.look)}, ${lookTime(new Date(c.closes), c.clock)}` : "RSVPs have no closing date." }),
+      h("div", { class: "row" }, h("button", { type: "button", class: "btn primary", onclick: edit }, "Edit RSVP page"), h("a", { class: "btn ghost", href: "#/e/" + ev.slug }, "See the page")));
+  };
+  const edit = () => {
+    const c = rsvpCfg(ev), chk = (v) => h("input", { type: "checkbox", checked: v || null });
+    const start = h("input", { type: "datetime-local", value: toLocal(ev.starts_at) }), endAt = h("input", { type: "datetime-local", value: ev.starts_at ? toLocal(new Date(new Date(ev.starts_at).getTime() + (num(ev.hours) || 3) * 36e5).toISOString()) : "" }), closes = h("input", { type: "datetime-local", value: toLocal(c.closes) });
+    const sample = new Date(ev.starts_at || Date.now());
+    const look = sel(Object.keys(DATE_LOOKS).map((k) => [k, lookDate(sample, k) + ({ us: " (month first)", intl: " (day first)" }[k] || "")]), c.look), clock = sel([["12", "12 hour (6:30 PM)"], ["24", "24 hour (18:30)"]], c.clock);
+    const showEnd = chk(c.showEnd), maybe = chk(c.maybe), adults = chk(c.adults), kids = chk(c.kids), note = chk(c.note);
+    const contact = sel([["optional", "Ask, but they can skip it"], ["required", "They must fill it in"], ["off", "Don't ask"]], c.contact);
+    const heading = inp({ value: c.heading, placeholder: "RSVP", maxlength: 80 }), intro = h("textarea", { value: c.intro, rows: 3, maxlength: 1000, placeholder: "For example: Please reply by Friday so we can cook enough prasadam." }), button = inp({ value: c.button, placeholder: "Send RSVP", maxlength: 40 });
+    const mainNote = h("textarea", { value: c.mainNote, rows: 2, maxlength: 500, placeholder: "For example: Doors open at 5:30. Please bring a chair." });
+    const pv = h("p", { class: "info" });
+    let span = ev.starts_at ? (num(ev.hours) || 3) * 36e5 : 3 * 36e5;
+    const now = () => ({ look: look.value, clock: clock.value, showEnd: showEnd.checked });
+    const draw = () => { pv.textContent = "Guests will see: " + guestWhen({ starts_at: start.value ? new Date(start.value).toISOString() : null, hours: span / 36e5 }, now()); };
+    // Moving the start keeps the program the same length.
+    start.addEventListener("input", () => { if (start.value) endAt.value = toLocal(new Date(new Date(start.value).getTime() + span).toISOString()); draw(); });
+    endAt.addEventListener("input", () => { if (start.value && endAt.value) { const d = new Date(endAt.value) - new Date(start.value); if (d > 0) span = d; } draw(); });
+    [look, clock, showEnd].forEach((x) => x.addEventListener("change", draw)); draw();
+    const tick = (el, t) => h("label", { class: "check" }, el, t);
+    box.replaceChildren(h("h2", { text: "Edit RSVP page" }),
+      h("form", { class: "f", onsubmit: async (e) => {
+        e.preventDefault();
+        if (start.value && endAt.value && new Date(endAt.value) <= new Date(start.value)) { toast("The end must be after the start"); endAt.focus(); return; }
+        const btn = e.submitter; if (btn) btn.disabled = true;
+        try {
+          const fresh = await run(sb.from("events").select("settings").eq("id", ev.id).single());
+          const rsvp = { ...now(), closes: closes.value ? new Date(closes.value).toISOString() : null, heading: heading.value.trim(), intro: intro.value.trim(), mainNote: mainNote.value.trim(), button: button.value.trim(), maybe: maybe.checked, contact: contact.value, adults: adults.checked, kids: kids.checked, note: note.checked };
+          await run(sb.from("events").update({ starts_at: start.value ? new Date(start.value).toISOString() : null, hours: Math.round(span / 36e5 * 100) / 100, settings: { ...(fresh.settings || {}), rsvp } }).eq("id", ev.id).select("id").single());
+          toast("RSVP page saved"); if (parse().q.get("edit")) go(location.hash.split("?")[0]); else render();
+        } catch (er) { oops(er); if (btn) btn.disabled = false; }
+      } },
+        h("h3", { text: "Dates and times" }), h("div", { class: "two" }, field("Starts", start), field("Ends", endAt)), field("RSVPs close (optional)", closes, "After this, guests see that RSVPs are closed. You can still add people yourself."),
+        h("h3", { text: "How dates look" }), h("div", { class: "two" }, field("Date format", look), field("Time format", clock)), tick(showEnd, "Show the end time"), pv,
+        field("Note with the main details (optional)", mainNote, "Shown at the top of the page, under the date and place."),
+        h("h3", { text: "What the form asks" }), field("Phone or email", contact), tick(maybe, "Let guests answer \"Maybe\""), tick(adults, "How many adults"), tick(kids, "How many children"), tick(note, "A note to the organizers"),
+        h("h3", { text: "Wording" }), field("Heading", heading), field("Message above the form", intro), field("Button", button),
+        h("div", { class: "row" }, h("button", { class: "btn primary", type: "submit" }, "Save RSVP page"), h("button", { type: "button", class: "btn ghost", onclick: () => { S.typing = false; view(); } }, "Cancel"))));
+  };
+  if (open) edit(); else view();
+  return box;
+}
+
+// Every program's RSVPs, for the two site admin accounts only (also enforced in the database).
+async function renderRsvpAdmin(id, q) {
+  if (!S.logAdmin) { app.replaceChildren(h("div", { class: "pad" }, empty("Not available", "This page is only for the main admin accounts.", h("a", { class: "btn primary", href: "#/" }, "Go home")))); return; }
+  if (id) {
+    const ev = await run(sb.from("events").select("*").eq("id", id).maybeSingle());
+    if (!ev) { app.replaceChildren(h("div", { class: "pad" }, empty("Program not found", "It may have been deleted.", h("a", { class: "btn primary", href: "#/rsvps" }, "All RSVPs")))); return; }
+    const [rsvps, [org]] = await Promise.all([run(sb.from("rsvps").select("*").eq("event_id", id).order("created_at", { ascending: false })), run(sb.rpc("org_public", { o: ev.org_id }))]);
+    const T = rsvpTotals(rsvps);
+    app.replaceChildren(h("div", { class: "head" }, h("span", { class: "kick" }, h("a", { href: "#/rsvps", text: "All RSVPs" }), ` · ${org?.name || ""}`), h("h1", { text: ev.title }), h("p", { class: "note", text: guestWhen(ev) })),
+      h("div", { class: "stack" }, h("div", { class: "stats" }, stat(T.going, `going (${T.adults} adults, ${T.kids} children)`), stat(T.maybe, "maybe"), stat(T.no, "can't come")),
+        guestList(ev, rsvps, true, false), h("div", { class: "panel" }, h("h2", { text: "Add an RSVP" }), quickRsvpForm(ev, () => render())), rsvpPanel(ev, q.get("edit") === "1")));
+    return;
+  }
+  const evs = await run(sb.from("events").select("id,title,kind,starts_at,hours,settings,org_id,archived_at").order("starts_at", { ascending: false }).limit(500));
+  const orgs = Object.fromEntries(await Promise.all([...new Set(evs.map((e) => e.org_id))].map(async (o) => [o, (await run(sb.rpc("org_public", { o })))?.[0]?.name || ""])));
+  const s = inp({ type: "search", placeholder: "Find a program or group", "aria-label": "Find a program or group" }), grid = h("div", { class: "grid" });
+  const draw = () => { const t = s.value.toLowerCase(), l = evs.filter((e) => !t || `${e.title} ${e.kind} ${orgs[e.org_id]}`.toLowerCase().includes(t));
+    grid.replaceChildren(...(l.length ? l.map((e) => h("a", { class: "card", href: "#/rsvps/" + e.id }, h("span", { class: "kick", text: orgs[e.org_id] }), h("h3", { text: e.title }), h("span", { class: "note", text: guestWhen(e) + (e.archived_at ? " · archived" : "") }))) : [h("p", { class: "note", text: "No programs match." })])); };
+  s.oninput = draw; draw();
+  app.replaceChildren(h("div", { class: "head" }, h("h1", { text: "All RSVPs" }), h("p", { class: "note", text: "Open a program to correct its RSVPs, dates or RSVP page. Only the main admin accounts can see this page." })), h("div", { class: "stack" }, h("div", { style: "width:min(360px,100%)" }, s), grid));
+}
+
+// ---------- disclaimers and sign off ----------
+// The organizer's chosen forms are kept in events.settings.waiver; signatures go to waiver_signatures and can't be changed.
+const waiverOf = (ev) => { const w = ev?.settings?.waiver; return w?.on && Array.isArray(w.docs) && w.docs.length ? w : null; };
+const signLink = (ev) => guestLink(ev) + "?sign=1";
+const stateFrom = (...places) => {
+  for (const p of places) {
+    const t = ` ${p || ""} `;
+    const full = Object.entries(WV.STATES).filter(([, n]) => t.toLowerCase().includes(n.toLowerCase())).sort((a, b) => b[1].length - a[1].length)[0];
+    const ab = t.match(/,\s*([A-Z]{2})\b/);
+    if (ab && WV.STATES[ab[1]]) return ab[1];
+    if (full) return full[0];
+  }
+  return "";
+};
+const docBox = (d) => h("div", { class: "waiver-text" + (d.statute ? " bold" : ""), tabindex: 0, role: "region", "aria-label": d.title, text: d.text });
+const saveText = (name, text) => { const a = h("a", { href: URL.createObjectURL(new Blob([text], { type: "text/plain" })), download: name.replace(/[^\w\s-]+/g, "").trim().replace(/\s+/g, "-") + ".txt" }); document.body.append(a); a.click(); a.remove(); };
+const signedText = (r) => [r.event_title, r.event_starts_at ? `Program date: ${fmtDate(r.event_starts_at)}` : null, `Signed by: ${r.signer_name}`, r.contact ? `Contact: ${r.contact}` : null, r.children ? `Signing as parent or guardian for: ${r.children}` : null, `Signed on: ${new Date(r.signed_at).toLocaleString()}`,
+  ...r.docs.map((d) => `\n========================================\n${d.title}\n\n${d.text}\n\n${d.agreed ? `Signed electronically: ${d.signature}` : "Not agreed (optional form)"}`)].filter(Boolean).join("\n");
+
+// Guest side: the forms with their signature boxes. Returns the element and a reader that checks everything is signed.
+function signForms(w, kidsCount) {
+  const shared = w.docs.filter((d) => !d.separate && !d.optional);
+  const esign = h("input", { type: "checkbox" }), mainSig = inp({ autocomplete: "name", placeholder: "Your full name" }), children = inp({ placeholder: "First and last names" });
+  const kidsBox = h("div", {}, field("Children you are signing for, as their parent or legal guardian", children));
+  const parts = w.docs.map((d) => {
+    const box = h("input", { type: "checkbox" }), sig = d.separate ? inp({ autocomplete: "name", placeholder: "Your full name" }) : null;
+    return { d, box, sig, el: h("section", { class: "waiver" }, h("h3", { text: d.title }), docBox(d), h("label", { class: "check" }, box, d.optional ? "I agree (you can leave this empty and still attend)" : "I have read this and I agree"), sig ? field("Type your full name to sign this form", sig) : null) };
+  });
+  const drawKids = () => { kidsBox.hidden = kidsCount != null && !kidsCount(); };
+  drawKids();
+  const el = h("div", { class: "stack" }, h("h2", { text: "Please read and sign" }), h("p", { class: "note", text: "Each adult signs for themselves. A parent or legal guardian signs for children under 18." }), kidsBox, parts.map((p) => p.el),
+    shared.length || parts.some((p) => p.d.optional) ? field(parts.some((p) => p.sig) ? "Type your full name to sign the other forms" : "Type your full name to sign", mainSig) : null,
+    h("label", { class: "check" }, esign, "I agree to sign electronically, and that my typed name is my signature"));
+  const stop = (m, f) => { toast(m); f.focus(); f.scrollIntoView({ block: "center", behavior: "smooth" }); return null; };
+  const read = () => {
+    const out = {}, main = mainSig.value.trim();
+    if (!kidsBox.hidden && kidsCount && children.value.trim().length < 2) return stop("Please name the children you are signing for", children);
+    for (const { d, box, sig } of parts) {
+      if (d.optional) { if (box.checked) { if (main.length < 2) return stop("Please type your full name to sign", mainSig); out[d.id] = main; } continue; }
+      if (!box.checked) return stop(`Please read and agree to: ${d.title}`, box);
+      const v = sig ? sig.value.trim() : main;
+      if (v.length < 2) return stop("Please type your full name to sign", sig || mainSig);
+      out[d.id] = v;
+    }
+    if (Object.keys(out).length && !esign.checked) return stop("Please tick the box to sign electronically", esign);
+    return { signatures: out, children: kidsBox.hidden ? null : children.value.trim() || null, signer: main || Object.values(out)[0] || "" };
+  };
+  return { el, read, drawKids };
+}
+const signedCopy = (ev, w, got, at, contact) => ({ event_title: ev.title, event_starts_at: ev.starts_at, signer_name: got.signer, contact, children: got.children, signed_at: at || new Date().toISOString(), docs: w.docs.map((d) => ({ ...d, signature: got.signatures[d.id], agreed: !!got.signatures[d.id] })) });
+
+// Sign only: for the other adults in a party, or for signing at the door.
+function renderSignOnly(ev, w, orgName) {
+  const name = inp({ required: true, autocomplete: "name" }), contact = inp({ placeholder: "Email or phone (optional)" });
+  const f = signForms(w, null);
+  app.replaceChildren(h("section", { class: "guest-hero" }, h("span", { class: "kick", style: "color:#e0b13a", text: orgName || "" }), h("h1", { text: ev.title }), h("p", { text: guestWhen(ev) })),
+    h("form", { class: "panel f", style: "margin-top:20px;max-width:760px", onsubmit: async (e) => {
+      e.preventDefault(); const got = f.read(); if (!got) return;
+      const btn = e.submitter; if (btn) btn.disabled = true;
+      try {
+        const at = await run(sb.rpc("sign_forms", { p_event: ev.id, p_version: w.version, p_signer: name.value.trim(), p_contact: contact.value.trim() || null, p_children: got.children, p_signatures: got.signatures, p_rsvp: null }));
+        const copyOf = signedCopy(ev, w, { ...got, signer: name.value.trim() }, at, contact.value.trim());
+        e.target.replaceChildren(h("h2", { text: "Signed. Thank you!" }), h("p", { text: "The organizers have your signed form." }), h("div", { class: "row" }, h("button", { type: "button", class: "btn ghost", onclick: () => saveText("Signed form " + ev.title, signedText(copyOf)) }, "Save my copy"), h("button", { type: "button", class: "btn primary", onclick: () => render() }, "Next person")));
+        window.scrollTo(0, 0);
+      } catch (er) { oops(er); if (btn) btn.disabled = false; }
+    } }, field("Your name", name), field("Contact", contact), f.el, h("button", { class: "btn primary", type: "submit" }, "Sign")));
+}
+
+// Organizer side: choose the forms.
+async function waiverPanel(ev, rsvps, lead) {
+  if (!lead) return null;
+  const org = S.orgs.find((o) => o.id === ev.org_id), cur = ev.settings?.waiver || null, live = waiverOf(ev);
+  let signed = [], ready = true;
+  try { signed = await run(sb.from("waiver_signatures").select("*").eq("event_id", ev.id).order("signed_at", { ascending: false })); } catch { ready = false; }
+  for (const g of signed) { const r = rsvps.find((x) => x.id === g.rsvp_id); if (r) r.signedForms = true; }
+  if (parse().q.get("checkin") === "1") return null;
+  const box = h("div", { class: "panel", id: "signoff" });
+  const save = async (waiver, msg) => {
+    const fresh = await run(sb.from("events").select("settings").eq("id", ev.id).single());
+    await run(sb.from("events").update({ settings: { ...(fresh.settings || {}), waiver } }).eq("id", ev.id)); toast(msg); render();
+  };
+  const view = () => {
+    const adults = rsvps.filter((r) => (r.status || "going") === "going").reduce((a, r) => a + num(r.adults), 0);
+    box.replaceChildren(h("div", { class: "spread" }, h("h2", { text: "Disclaimer and sign off" }), h("span", { class: "badge " + (live ? "ok" : ""), text: live ? "On" : "Off" })),
+      h("p", { class: "note", text: live ? "Guests who say they're coming read and sign these forms with their RSVP." : "Optional. Ask guests to read and sign a disclaimer when they RSVP. Choose state, event and farm forms, or write your own." }),
+      live ? h("ul", { class: "list" }, live.docs.map((d) => h("li", {}, h("div", { class: "grow" }, h("strong", { text: d.title }), h("span", { class: "note", style: "display:block", text: d.optional ? "Optional for guests" : "Must be signed" })), h("button", { type: "button", class: "btn ghost small", onclick: (e) => { const li = e.target.closest("li"), o = li.querySelector(".waiver-text"); if (o) o.remove(); else li.append(docBox(d)); } }, "Read")))) : null,
+      h("div", { class: "row" }, h("button", { type: "button", class: "btn " + (live ? "ghost" : "primary"), onclick: edit }, live ? "Change forms" : cur?.docs?.length ? "Set up again" : "Add a disclaimer"),
+        live ? h("button", { type: "button", class: "btn ghost", onclick: () => { if (confirm("Stop asking guests to sign? Forms already signed are kept.")) save({ ...cur, on: false }, "Sign off is off").catch(oops); } }, "Turn off") : null,
+        live && ev.visibility !== "private" && ev.visibility !== "members" ? h("button", { type: "button", class: "btn ghost", onclick: () => copy(signLink(ev)) }, "Copy signing link") : null,
+        live ? h("a", { class: "btn ghost", href: `#/e/${ev.slug}?sign=1` }, "Sign at the door") : null),
+      live || signed.length ? h("div", { class: "stack" }, h("h3", { text: "Signed forms" }), h("p", { class: "note", text: `${signed.length} signed. ${adults} adult${adults === 1 ? "" : "s"} coming. Each adult needs their own signature, so send the signing link to others in the same party.` }), signed.length ? signedList(signed) : null) : null);
+  };
+  const edit = () => {
+    const ctx = () => ({ state: st.value, stateName: WV.STATES[st.value] || "your state", group: org?.name || "the organizers" });
+    const chosen = new Map((cur?.docs || []).map((d) => [d.id, { ...d }]));
+    const st = sel([["", "Choose the state"], ...Object.entries(WV.STATES)], cur?.state || stateFrom(ev.address, ev.city, org?.city));
+    const lists = h("div", { class: "stack" }), rule = h("p", { class: "info" });
+    const ok = h("input", { type: "checkbox" });
+    const row = (item, c) => {
+      const base = { id: item.id, title: item.title(c), text: item.text(c), statute: !!item.statute, separate: !!item.separate, optional: !!item.optional };
+      const have = chosen.get(item.id); if (have && have.auto !== false) chosen.set(item.id, { ...base });
+      const cb = h("input", { type: "checkbox", checked: have ? true : null }), body = h("div", { class: "stack" });
+      const show = () => {
+        const d = chosen.get(item.id);
+        if (!d) { body.replaceChildren(h("details", {}, h("summary", { text: "Read it" }), docBox(base))); return; }
+        if (item.statute) { body.replaceChildren(docBox(base), h("p", { class: "note", text: "This wording is set by law, so it can't be edited." })); return; }
+        const ta = h("textarea", { rows: 9, "aria-label": "Wording of " + d.title, value: d.text }); ta.oninput = () => { d.text = ta.value; d.auto = false; };
+        body.replaceChildren(ta, h("p", { class: "note", text: "You can change this wording." }));
+      };
+      cb.onchange = () => { if (cb.checked) chosen.set(item.id, { ...base }); else chosen.delete(item.id); show(); };
+      show();
+      return h("div", { class: "waiver" }, h("label", { class: "check" }, cb, h("span", {}, h("strong", { text: base.title }), h("span", { class: "note", style: "display:block", text: item.about }))), body);
+    };
+    const own = chosen.get("own") || { id: "own", title: "", text: "" };
+    const ownT = inp({ value: own.title, placeholder: "For example: Lake and boating rules" }), ownX = h("textarea", { rows: 6, value: own.text, placeholder: "Paste wording from your lawyer, insurer or venue" });
+    const drawLists = () => {
+      const c = ctx();
+      if (!c.state) { rule.textContent = "Choose the state where the program takes place to see its forms."; lists.replaceChildren(); return; }
+      rule.textContent = `${c.stateName}: ${WV.stateRule(c.state)}`;
+      if (!WV.FARM[c.state]) chosen.delete("farmlaw");
+      const grp = (g) => WV.LIBRARY.filter((i) => i.group === g && (!i.only || i.only(c.state))).map((i) => row(i, c));
+      lists.replaceChildren(h("h3", { text: `State form: ${c.stateName}` }), ...grp("state"), h("h3", { text: "Standard event forms" }), ...grp("event"), h("h3", { text: "Agriculture and farm forms" }), h("p", { class: "caution", text: WV.farmNote(c.state) }), ...grp("farm"),
+        h("h3", { text: "Your own form" }), field("Title", ownT), field("Wording", ownX));
+    };
+    st.onchange = () => {
+      if (chosen.get("state")?.auto === false) { delete chosen.get("state").auto; toast("The state form now uses the wording for the new state"); }
+      drawLists();
+    };
+    box.replaceChildren(h("h2", { text: "Disclaimer and sign off" }), h("p", { class: "caution" }, h("strong", { text: "Please have these checked. " }), "These are starting points, not legal advice, and no form removes all liability. Ask a lawyer in your state and your insurer to review the forms before you use them."),
+      field("State where the program takes place", st), rule, lists,
+      h("label", { class: "check" }, ok, "I understand, and our group is responsible for the wording we use"),
+      h("div", { class: "row" }, h("button", { type: "button", class: "btn primary", onclick: async (e) => {
+        const b = e.target;
+        if (!st.value) { toast("Choose the state first"); st.focus(); return; }
+        chosen.delete("own"); if (ownX.value.trim()) chosen.set("own", { id: "own", title: ownT.value.trim() || "Program form", text: ownX.value.trim(), auto: false });
+        const order = [...WV.LIBRARY.map((i) => i.id), "own"];
+        const docs = order.filter((k) => chosen.has(k)).map((k) => chosen.get(k));
+        if (!docs.length) { toast("Tick at least one form"); return; }
+        const blank = docs.find((d) => !d.text.trim()); if (blank) { toast(`"${blank.title}" has no wording`); return; }
+        if (!ok.checked) { toast("Please tick the box above the Save button"); ok.focus(); return; }
+        b.disabled = true;
+        try { await save({ on: true, state: st.value, docs, version: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), at: new Date().toISOString() }, "Guests will now sign with their RSVP"); } catch (er) { oops(er); b.disabled = false; }
+      } }, "Save and turn on"), h("button", { type: "button", class: "btn ghost", onclick: () => { S.typing = false; view(); } }, "Cancel")));
+    drawLists();
+    box.scrollIntoView({ block: "start" });
+  };
+  if (!ready) { box.replaceChildren(h("h2", { text: "Disclaimer and sign off" }), h("p", { class: "note", text: "This section is being set up. Please check back soon." })); return box; }
+  view();
+  return box;
+}
+function signedList(signed) {
+  const q = inp({ type: "search", placeholder: "Find a signature", "aria-label": "Find a signature" }), ul = h("ul", { class: "list" });
+  const draw = () => {
+    const t = q.value.toLowerCase(), l = signed.filter((r) => !t || `${r.signer_name} ${r.children || ""} ${r.contact || ""}`.toLowerCase().includes(t));
+    ul.replaceChildren(...(l.length ? l.map((r) => h("li", {}, h("div", { class: "grow" }, h("strong", { text: r.signer_name }), h("span", { class: "note", style: "display:block", text: [new Date(r.signed_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }), r.children ? "for " + r.children : null, r.docs.filter((d) => !d.agreed).map((d) => "No: " + d.title).join(", ")].filter(Boolean).join(" · ") })), h("button", { type: "button", class: "btn ghost small", onclick: () => saveText(`Signed form ${r.signer_name}`, signedText(r)) }, "Download"))) : [h("li", { class: "note", text: "No signatures match." })]));
+  };
+  q.oninput = draw; draw();
+  return h("div", { class: "stack" }, h("div", { class: "row" }, h("div", { style: "flex:1 1 200px" }, q), h("button", { type: "button", class: "btn ghost small", onclick: () => saveText("Signed forms", signed.map(signedText).join("\n\n\n########################################\n\n")) }, "Download all")), ul);
+}
+
+async function renderGuest(slug, q) {
   const ev = await run(sb.from("events").select("*").eq("slug", slug).maybeSingle());
   if (!ev) { app.replaceChildren(h("div", { class: "pad" }, empty("Program not found", "The link may be old or the program may be private."))); return; }
   const [orgRow] = await run(sb.rpc("org_public", { o: ev.org_id }));
+  const w = waiverOf(ev);
+  if (w && q?.get("sign") === "1") return renderSignOnly(ev, w, orgRow?.name);
   const give = await run(sb.from("donation_methods").select("*").eq("org_id", ev.org_id).eq("members_only", false));
   const where = [ev.venue, ev.address, ev.city].filter(Boolean).join(", ");
+  const cfg = rsvpCfg(ev), closed = rsvpClosed(ev);
   let rstatus = "going";
+  const formsBox = h("div"); let forms = null;
   const stBox = h("div", { class: "chips", role: "radiogroup", "aria-label": "Will you come?" });
-  const drawSt = () => stBox.replaceChildren(...[["going", "Yes, I'll come"], ["maybe", "Maybe"], ["no", "Can't come"]].map(([k, l]) => h("button", { type: "button", class: "chip", role: "radio", "aria-checked": String(rstatus === k), "aria-pressed": String(rstatus === k), onclick: () => { rstatus = k; drawSt(); } }, l)));
+  const drawSt = () => stBox.replaceChildren(...[["going", "Yes, I'll come"], ["maybe", "Maybe"], ["no", "Can't come"]].filter(([k]) => k !== "maybe" || cfg.maybe).map(([k, l]) => h("button", { type: "button", class: "chip", role: "radio", "aria-checked": String(rstatus === k), "aria-pressed": String(rstatus === k), onclick: () => { rstatus = k; drawSt(); } }, l))) || (formsBox.hidden = !forms || rstatus !== "going");
+  const name = inp({ required: true, autocomplete: "name" }), contact = inp({ placeholder: cfg.contact === "required" ? "Email or phone" : "Email or phone (optional)", required: cfg.contact === "required" }), adults = inp({ type: "number", min: 0, value: 1 }), kids = inp({ type: "number", min: 0, value: 0 }), note = inp({ placeholder: "Anything we should know?" });
+  forms = w ? signForms(w, cfg.kids ? () => num(kids.value) > 0 : null) : null;
+  if (forms) { formsBox.append(forms.el); kids.addEventListener("input", forms.drawKids); }
   drawSt();
-  const name = inp({ required: true, autocomplete: "name" }), contact = inp({ placeholder: "Email or phone (optional)" }), adults = inp({ type: "number", min: 0, value: 1 }), kids = inp({ type: "number", min: 0, value: 0 }), note = inp({ placeholder: "Anything we should know?" });
   const rsvpOut = h("div");
   const chat = h("div", { class: "msgs", style: "max-height:320px;padding:0" }, h("div", { class: "m", text: "Hare Krishna! Ask me anything about this program: time, place, parking, prasadam, fasting." }));
   const ask = h("textarea", { placeholder: "Type your question", "aria-label": "Your question", rows: 1 });
   const askC = inp({ placeholder: "Your email or phone, so organizers can reply (optional)" });
   app.replaceChildren(
     h("section", { class: "guest-hero" }, h("span", { class: "kick", style: "color:#e0b13a", text: `${orgRow?.name || ""} · ${ev.kind}` }), h("h1", { text: ev.title }),
-      h("p", { style: "font-size:19px", text: ev.starts_at ? `${fmtDate(ev.starts_at)} · ${fmtTime(ev.starts_at)}` : "Date to be announced" }), where ? h("p", { text: where }) : null,
+      h("p", { style: "font-size:19px", text: guestWhen(ev) }), where ? h("p", { text: where }) : null, cfg.mainNote ? h("p", { class: "main-note", text: cfg.mainNote }) : null,
       h("div", { class: "row" }, h("a", { class: "btn primary", href: "#rsvp", onclick: (e) => { e.preventDefault(); document.getElementById("rsvp").scrollIntoView({ behavior: "smooth" }); } }, "RSVP"),
         where ? h("a", { class: "btn ghost on-blue", href: "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(where), target: "_blank", rel: "noopener" }, "Directions") : null,
-        ev.starts_at ? h("a", { class: "btn ghost on-blue", href: icsFor(ev), download: "festival.ics" }, "Add to calendar") : null)),
+        ev.starts_at ? h("a", { class: "btn ghost on-blue", href: icsFor(ev), download: "festival.ics" }, "Add to calendar") : null,
+        isLeader(ev.org_id) || S.logAdmin ? h("a", { class: "btn ghost on-blue", href: isLeader(ev.org_id) ? `#/event/${ev.id}/guests?edit=1` : `#/rsvps/${ev.id}?edit=1` }, "Edit RSVP page") : null)),
     h("div", { class: "cols", style: "margin-top:20px" },
       h("div", { class: "stack" },
         ev.description ? h("div", { class: "panel" }, h("h2", { text: "About" }), h("p", { style: "white-space:pre-line", text: ev.description })) : null,
         ev.fasting ? h("div", { class: "caution" }, h("strong", { text: "Fasting: " }), ev.fasting) : null,
         h("form", { id: "rsvp", class: "panel f", onsubmit: async (e) => {
           e.preventDefault();
-          try { await run(sb.from("rsvps").insert({ event_id: ev.id, name: name.value.trim(), contact: contact.value.trim() || null, adults: Math.round(num(adults.value)), kids: Math.round(num(kids.value)), note: note.value.trim() || null, status: rstatus }));
-            e.target.replaceChildren(h("h2", { text: "Thank you!" }), h("p", { text: rstatus === "no" ? "Thank you for letting us know. We hope to see you next time." : "Your RSVP is in. We look forward to seeing you." }), ev.starts_at && rstatus !== "no" ? h("a", { class: "btn ghost", href: icsFor(ev), download: "festival.ics" }, "Add to my calendar") : null); } catch (er) { oops(er); }
-        } }, h("h2", { text: "RSVP" }), stBox, field("Your name", name), field("Contact", contact), h("div", { class: "two" }, field("Adults", adults), field("Children", kids)), field("Note", note), h("button", { class: "btn primary", type: "submit" }, "Send RSVP"), rsvpOut)),
+          const got = forms && rstatus === "going" ? forms.read() : null;
+          if (forms && rstatus === "going" && !got) return;
+          const btn = e.submitter; if (btn) btn.disabled = true;
+          const party = Math.round(num(adults.value)), mail = contact.value.trim() || null;
+          try {
+            let mine = null;
+            if (got) { const at = await run(sb.rpc("sign_forms", { p_event: ev.id, p_version: w.version, p_signer: got.signer || name.value.trim(), p_contact: mail, p_children: got.children, p_signatures: got.signatures, p_rsvp: { name: name.value.trim(), adults: party, kids: Math.round(num(kids.value)), note: note.value.trim() || null } })); mine = signedCopy(ev, w, { ...got, signer: got.signer || name.value.trim() }, at, mail); }
+            else await run(sb.from("rsvps").insert({ event_id: ev.id, name: name.value.trim(), contact: mail, adults: party, kids: Math.round(num(kids.value)), note: note.value.trim() || null, status: rstatus }));
+            e.target.replaceChildren(h("h2", { text: "Thank you!" }), h("p", { text: rstatus === "no" ? "Thank you for letting us know. We hope to see you next time." : "Your RSVP is in. We look forward to seeing you." }), ev.starts_at && rstatus !== "no" ? h("a", { class: "btn ghost", href: icsFor(ev), download: "festival.ics" }, "Add to my calendar") : null,
+              mine ? h("button", { type: "button", class: "btn ghost", onclick: () => saveText("Signed form " + ev.title, signedText(mine)) }, "Save my signed copy") : null,
+              mine && party > 1 ? h("div", { class: "caution" }, h("p", { text: `${party - 1} other adult${party > 2 ? "s" : ""} in your party still need${party > 2 ? "" : "s"} to sign. Please send them this link.` }), h("div", { class: "row", style: "margin-top:8px" }, h("button", { type: "button", class: "btn ghost small", onclick: () => copy(signLink(ev)) }, "Copy signing link"), h("a", { class: "btn ghost small", href: wa(`Please read and sign the form for ${ev.title}: ${signLink(ev)}`), target: "_blank", rel: "noopener" }, "Send on WhatsApp"))) : null);
+          } catch (er) { oops(er); if (btn) btn.disabled = false; }
+        } }, ...(closed ? [h("h2", { text: cfg.heading || "RSVP" }), h("p", { text: "RSVPs are closed for this program. Please contact the organizers if you still want to come." })] : [
+          h("h2", { text: cfg.heading || "RSVP" }), cfg.intro ? h("p", { style: "white-space:pre-line", text: cfg.intro }) : null, cfg.closes ? h("p", { class: "note", text: `Please reply by ${lookDate(new Date(cfg.closes), cfg.look)}, ${lookTime(new Date(cfg.closes), cfg.clock)}` }) : null,
+          stBox, field("Your name", name), cfg.contact === "off" ? null : field("Contact", contact), cfg.adults || cfg.kids ? h("div", { class: "two" }, cfg.adults ? field("Adults", adults) : null, cfg.kids ? field("Children", kids) : null) : null, cfg.note ? field("Note", note) : null, formsBox, h("button", { class: "btn primary", type: "submit" }, cfg.button || (forms ? "Sign and send RSVP" : "Send RSVP")), rsvpOut]))),
       h("div", { class: "stack" },
         h("div", { class: "panel" }, h("h2", { text: "Questions?" }), chat,
           h("form", { class: "f", onsubmit: async (e) => {
@@ -1977,7 +2269,7 @@ async function exportGroup(orgId) {
   const evs = await run(sb.from("events").select("*").eq("org_id", orgId));
   const ids = evs.map((e) => e.id);
   const inEv = (t, cols = "*") => ids.length ? run(sb.from(t).select(cols).in("event_id", ids)) : Promise.resolve([]);
-  const [members, tasks, teams, rsvps, gq, menu, msgs, saves, sups, garlands, give] = await Promise.all([
+  const [members, tasks, teams, rsvps, gq, menu, msgs, saves, sups, garlands, give, signed] = await Promise.all([
     run(sb.from("org_members").select("user_id, role, joined_at").eq("org_id", orgId)),
     inEv("tasks"), inEv("teams"), inEv("rsvps"), inEv("guest_questions"), inEv("menu_items", "*, recipes(*)"),
     run(sb.from("messages").select("*").eq("org_id", orgId).order("created_at")),
@@ -1985,13 +2277,14 @@ async function exportGroup(orgId) {
     run(sb.from("suppliers").select("*").eq("org_id", orgId)),
     run(sb.from("garland_sizes").select("*").eq("org_id", orgId)),
     run(sb.from("donation_methods").select("*").eq("org_id", orgId)),
+    run(sb.from("waiver_signatures").select("*").eq("org_id", orgId)).catch(() => []),
   ]);
   const profs = members.length ? await run(sb.from("profiles").select("id,name,phone").in("id", members.map((m) => m.user_id))) : [];
   const P = Object.fromEntries(profs.map((p) => [p.id, p]));
   const { invite_code, ...orgCopy } = org;
   const bundle = { format: "festival-seva-group-backup", version: 1, exported_at: new Date().toISOString(), group: orgCopy,
     members: members.map((m) => ({ ...m, name: P[m.user_id]?.name || null, phone: P[m.user_id]?.phone || null })),
-    programs: evs, tasks, teams, rsvps, guest_questions: gq, menu, messages: msgs, saved: saves, suppliers: sups, garlands, donation_methods: give };
+    programs: evs, tasks, teams, rsvps, guest_questions: gq, menu, messages: msgs, saved: saves, suppliers: sups, garlands, donation_methods: give, signed_forms: signed };
   const name = `${org.name.replace(/[^\w\s-]+/g, "").trim().replace(/\s+/g, "-") || "group"}-backup-${new Date().toISOString().slice(0, 10)}.json`;
   const a = h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(bundle, null, 1)], { type: "application/json" })), download: name });
   document.body.append(a); a.click(); a.remove();
@@ -2067,7 +2360,11 @@ async function restoreBundle(b, orgId) {
   const e = b.event;
   const year = start ? start.getFullYear() : null;
   const title = (e.title || "Program").replace(/\b(19|20)\d\d\b/, year || "$&");
-  const made = await run(sb.from("events").insert({ org_id: orgId, title, kind: e.kind, starts_at: start ? start.toISOString() : null, hours: e.hours, venue: e.venue, address: e.address, city: e.city, lat: e.lat, lng: e.lng, expected: e.expected, kids_pct: e.kids_pct, setting: e.setting, fasting: e.fasting, visibility: "members", description: e.description, faq: e.faq || [], settings: e.settings || {}, notes: `Made from "${e.title}" (${fmtDate(e.starts_at)})` }).select().single());
+  // Forms name the group that uses them, so another group has to choose its own before guests see them.
+  const settings = { ...(e.settings || {}) }, formsOff = settings.waiver?.on && b.group !== S.orgs.find((o) => o.id === orgId)?.name;
+  if (formsOff) settings.waiver = { ...settings.waiver, on: false, docs: settings.waiver.docs.filter((d) => d.id === "own" || d.auto === false ? false : true) };
+  if (settings.rsvp?.closes) settings.rsvp = { ...settings.rsvp, closes: shift != null ? new Date(new Date(settings.rsvp.closes).getTime() + shift).toISOString() : null };
+  const made = await run(sb.from("events").insert({ org_id: orgId, title, kind: e.kind, starts_at: start ? start.toISOString() : null, hours: e.hours, venue: e.venue, address: e.address, city: e.city, lat: e.lat, lng: e.lng, expected: e.expected, kids_pct: e.kids_pct, setting: e.setting, fasting: e.fasting, visibility: "members", description: e.description, faq: e.faq || [], settings, notes: `Made from "${e.title}" (${fmtDate(e.starts_at)})` }).select().single());
   const teams = b.teams?.length ? await run(sb.from("teams").insert(b.teams.map((t) => ({ event_id: made.id, name: t.name, leader_name: t.leader_name, assistants: t.assistants, contact: t.contact, notes: t.notes }))).select("id,name")) : [];
   const T = Object.fromEntries(teams.map((t) => [t.name, t.id]));
   if (b.tasks?.length) await run(sb.from("tasks").insert(b.tasks.map((t, i) => ({ event_id: made.id, area: t.area, title: t.title, sort: t.sort ?? i, done: false, team_id: T[t.team] || null, due: t.due && shift != null ? new Date(new Date(t.due + "T12:00").getTime() + shift).toISOString().slice(0, 10) : null }))));
@@ -2077,7 +2374,7 @@ async function restoreBundle(b, orgId) {
     if (!found && m.recipe) { const { id, ...r } = m.recipe; rid = (await run(sb.from("recipes").insert({ ...r, author: S.user.id, author_name: S.profile?.name || null, level: "community" }).select("id").single())).id; }
     if (rid) await run(sb.from("menu_items").insert({ event_id: made.id, recipe_id: rid, plates: m.plates }));
   }
-  toast("New program made from the archive"); go("#/event/" + made.id);
+  toast(formsOff ? "Program made. Sign off is off until you check its forms under Guests" : "New program made from the archive"); go("#/event/" + made.id);
 }
 function renderArchiveFile() {
   const out = h("div", { class: "stack" });
