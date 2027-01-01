@@ -328,10 +328,11 @@ async function drawPage() {
   cleanup();
   const { parts, q } = parse();
   const top = parts[0] || "";
-  document.querySelectorAll("#nav a").forEach((a) => a.setAttribute("aria-current", (a.getAttribute("href") === "#/" + (/^recipe|^eggs$/.test(top) ? "recipes" : top) || (top === "" && a.getAttribute("href") === "#/")) ? "page" : "false"));
+  document.querySelectorAll("#nav a").forEach((a) => a.setAttribute("aria-current", (a.getAttribute("href") === "#/" + top || (top === "" && a.getAttribute("href") === "#/")) ? "page" : "false"));
   if (!sb) return renderSetup();
   try {
     if (top === "e") return await renderGuest(parts[1], q);
+    if (/^recipe-?|^eggs$/.test(top)) document.querySelector('#nav a[href="#/recipes"]')?.setAttribute("aria-current", "page");
     if (top === "recipes") return await renderRecipes(q);
     if (top === "recipe") return await renderRecipe(parts[1], q);
     if (top === "eggs") return renderEggs();
