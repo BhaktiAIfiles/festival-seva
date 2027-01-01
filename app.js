@@ -1,6 +1,7 @@
 // Festival Seva — single-page app (static) backed by Supabase.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import * as WV from "./waivers.js?v=26";
+import * as RR from "./recipe-rules.js?v=30";
 
 const C = window.FS_CONFIG || {};
 const configured = !!(C.supabaseUrl && C.supabaseAnonKey);
@@ -56,6 +57,7 @@ const toast = (m) => { const t = h("div", { class: "toast", role: "status", text
 const run = async (p) => { const { data, error } = await p; if (error) throw error; return data; };
 const friendly = (m) => /coerce the result to a single JSON object|0 rows/i.test(m || "") ? "That item isn't available to your account. You may need an invite to the group, or it was removed." : /row-level security|permission denied/i.test(m || "") ? "Your role in this group doesn't allow that. Ask a group admin." : m;
 const oops = (e) => { console.error(e); toast(e?.message ? "Sorry: " + friendly(e.message) : "Something went wrong"); };
+const fold = (s) => String(s || "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 const num = (v) => { const n = parseFloat(String(v ?? "").replace(",", ".")); return isFinite(n) ? n : 0; };
 const fmtN = (n, d = 0) => (Math.round(n * 10 ** d) / 10 ** d).toLocaleString();
 const fmtDate = (s, opt = { weekday: "short", month: "short", day: "numeric", year: "numeric" }) => s ? new Date(s).toLocaleDateString(undefined, opt) : "Date not set";
@@ -326,12 +328,14 @@ async function drawPage() {
   cleanup();
   const { parts, q } = parse();
   const top = parts[0] || "";
-  document.querySelectorAll("#nav a").forEach((a) => a.setAttribute("aria-current", (a.getAttribute("href") === "#/" + top || (top === "" && a.getAttribute("href") === "#/")) ? "page" : "false"));
+  document.querySelectorAll("#nav a").forEach((a) => a.setAttribute("aria-current", (a.getAttribute("href") === "#/" + (/^recipe|^eggs$/.test(top) ? "recipes" : top) || (top === "" && a.getAttribute("href") === "#/")) ? "page" : "false"));
   if (!sb) return renderSetup();
   try {
     if (top === "e") return await renderGuest(parts[1], q);
     if (top === "recipes") return await renderRecipes(q);
-    if (top === "recipe") return await renderRecipe(parts[1]);
+    if (top === "recipe") return await renderRecipe(parts[1], q);
+    if (top === "eggs") return renderEggs();
+    if (top === "recipe-tweak") return await renderRecipeForm(parts[1], true, q);
     if (top === "recipe-new") return await renderRecipeForm(null);
     if (top === "recipe-edit") return await renderRecipeForm(parts[1]);
     if (top === "calendar") return await renderCalendar();
@@ -1262,12 +1266,23 @@ const tr = (a, b) => h("tr", {}, h("th", { scope: "row", text: a, style: "text-t
 
 // ---------- prasadam for an event ----------
 const UNITS = { g: ["g", 1, "mass"], kg: ["g", 1000, "mass"], oz: ["g", 28.35, "mass"], lb: ["g", 453.6, "mass"], ml: ["ml", 1, "vol"], l: ["ml", 1000, "vol"], liter: ["ml", 1000, "vol"], tsp: ["ml", 4.93, "vol"], tbsp: ["ml", 14.79, "vol"], cup: ["ml", 236.6, "vol"], cups: ["ml", 236.6, "vol"], qt: ["ml", 946, "vol"], gal: ["ml", 3785, "vol"] };
+// 1.5 -> "1½", so cups and spoons read the way cooks measure them.
+const FRAC = [[0, ""], [.25, "¼"], [1 / 3, "⅓"], [.5, "½"], [2 / 3, "⅔"], [.75, "¾"], [1, ""]];
+function cooks(n) {
+  const w = Math.floor(n), f = FRAC.find(([v]) => Math.abs(n - w - v) < .03);
+  if (!f || (!w && !f[1] && f[0] === 0)) return fmtN(n, n < 1 ? 2 : 1);
+  return f[0] === 1 ? fmtN(w + 1) : (w ? fmtN(w) : "") + f[1];
+}
 function showQty(q, unit) {
   const u = UNITS[(unit || "").toLowerCase()];
-  if (!u) return `${fmtN(q, q < 10 ? 1 : 0)} ${unit || ""}`.trim();
-  const base = q * u[1];
+  if (!q) return unit || "to taste";
+  if (!u) return `${q < 10 ? cooks(q) : fmtN(q)} ${unit || ""}`.trim();
+  const base = q * u[1], cup = /^cup/i.test(unit);
   if (u[2] === "mass") return base >= 1000 ? `${fmtN(base / 1000, 2)} kg (${fmtN(base / 453.6, 1)} lb)` : `${fmtN(base)} g`;
-  return base >= 1000 ? `${fmtN(base / 1000, 2)} L (${fmtN(base / 3785, 2)} gal)` : base >= 60 ? `${fmtN(base / 236.6, 1)} cups` : `${fmtN(base / 14.79, 1)} tbsp`;
+  if (base >= (cup ? 3800 : 1000)) return `${fmtN(base / 1000, 2)} L (${fmtN(base / 3785, 2)} gal)`;
+  const even = (n) => FRAC.some(([v]) => Math.abs(n - Math.floor(n) - v) < .03);
+  if (base >= 58 && (base > 237 || cup || even(base / 236.6))) return `${cooks(base / 236.6)} ${base > 240 ? "cups" : "cup"}`;
+  return base >= 14 ? `${cooks(base / 14.79)} tbsp` : `${cooks(base / 4.93)} tsp`;
 }
 function shoppingList(items) {
   const map = new Map();
@@ -1283,9 +1298,10 @@ function shoppingList(items) {
   }
   return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
+const menuBadges = (r) => { const d = RR.diet(r); return [d.vegan === "yes" ? h("span", { class: "badge ok", style: "margin-left:6px", text: "Vegan" }) : null, d.ekadasi === "yes" ? h("span", { class: "badge sky", style: "margin-left:6px", text: "Ekadasi" }) : null]; };
 async function eventPrasadam(ev, body, lead) {
   const c = calc(ev);
-  const items = await run(sb.from("menu_items").select("id, plates, recipe_id, recipes(id,title,category,serves,ingredients,vegan)").eq("event_id", ev.id).order("created_at"));
+  const items = await run(sb.from("menu_items").select("id, plates, recipe_id, recipes(id,title,category,serves,ingredients,steps)").eq("event_id", ev.id).order("created_at"));
   body.append(h("div", { class: "info" }, `${fmtN(c.plates)} plates planned. Rough guide per plate: 65 g raw rice, 4 oz sabji, 8 to 10 oz dal. For this program that is about ${fmtN(c.riceKg, 1)} kg (${fmtN(c.riceKg * 2.2046)} lb) raw rice, ${fmtN(c.sabjiKg, 1)} kg sabji and ${fmtN(c.dalL, 1)} L dal.`));
   const menu = h("div", { class: "panel" }, h("div", { class: "spread" }, h("h2", { text: "Menu" }), h("button", { class: "btn ghost small noprint", onclick: () => print() }, "Print menu and list")));
   if (!items.length) menu.append(h("p", { class: "note", text: "No dishes yet. Add recipes from the library below." }));
@@ -1293,7 +1309,7 @@ async function eventPrasadam(ev, body, lead) {
     h("tbody", {}, items.map((it) => {
       const p = h("input", { type: "number", min: 1, value: it.plates, style: "width:100px;min-height:38px", "aria-label": "Plates for " + (it.recipes?.title || "dish"), disabled: !lead || null });
       p.onchange = async () => { try { await run(sb.from("menu_items").update({ plates: Math.max(1, Math.round(num(p.value))) }).eq("id", it.id)); render(); } catch (e) { oops(e); } };
-      return h("tr", {}, h("td", {}, h("a", { href: "#/recipe/" + it.recipe_id, text: it.recipes?.title || "Recipe removed" }), h("span", { class: "note", text: " · " + (it.recipes?.category || "") }), it.recipes?.vegan ? h("span", { class: "badge ok", style: "margin-left:6px", text: "Vegan" }) : null),
+      return h("tr", {}, h("td", {}, h("a", { href: "#/recipe/" + it.recipe_id, text: it.recipes?.title || "Recipe removed" }), h("span", { class: "note", text: " · " + (it.recipes?.category || "") }), it.recipes ? menuBadges(it.recipes) : null),
         h("td", { class: "n" }, p), lead ? h("td", { class: "n noprint" }, h("button", { class: "btn ghost small", onclick: async () => { try { await run(sb.from("menu_items").delete().eq("id", it.id)); render(); } catch (e) { oops(e); } } }, "Remove")) : null);
     }))));
   body.append(menu);
@@ -2045,20 +2061,48 @@ async function savedList(body, { org_id, event_id }) {
 }
 
 // ---------- recipes ----------
-const CATS = ["Rice", "Dal and soup", "Sabji", "Savories", "Breads", "Sweets", "Drinks", "Chutneys and raita", "Salads"];
-const FESTS = ["Janmashtami", "Radhastami", "Gaura Purnima", "Govardhan Puja", "Ratha Yatra", "Nrsimha Caturdasi", "Ekadasi", "Sunday Feast"];
-const BLOCK = ["onion", "onions", "garlic", "egg", "eggs", "meat", "chicken", "beef", "pork", "fish", "shrimp", "prawn", "gelatin", "gelatine", "lard", "mushroom", "mushrooms", "alcohol", "wine", "beer", "rum", "coffee", "shallot", "shallots", "leek", "leeks", "chives", "scallion", "scallions"];
+const CATS = ["Rice", "Dal and soup", "Sabji", "Savories", "Breads", "Baking", "Sweets", "Drinks", "Chutneys and raita", "Salads"];
+const CAT_NOTE = { "Dal and soup": "Lentils, beans and soups", Sabji: "Vegetable dishes", Savories: "Snacks and fried dishes", Breads: "Flatbreads from the griddle or the pan", Baking: "Loaves, cakes, cookies and bars from the oven, all without egg" };
+// Ekadasi is not a tag here: it is worked out from the ingredients (recipe-rules.js).
+const FESTS = ["Janmashtami", "Radhastami", "Gaura Purnima", "Govardhan Puja", "Ratha Yatra", "Nrsimha Caturdasi", "Diwali", "Sunday Feast"];
 const LEVELS = { community: ["Community", ""], confirmed: ["Confirmed", "ok"], elder: ["Elder-tested", "ok"], festival: ["Festival-proven", "ok"], shelf: ["From the shelf", "ok"] };
 const ART = (cat) => {
-  const fill = { Rice: "#f6ecd0", "Dal and soup": "#e7a83c", Sabji: "#7aa24a", Sweets: "#e8b45a", Drinks: "#f3e08a", Savories: "#d9963a", Breads: "#e3b874", "Chutneys and raita": "#c0392b", Salads: "#8fbf5a" }[cat] || "#e8c27a";
-  const glass = cat === "Drinks";
-  const svg = glass
-    ? `<rect width="400" height="300" fill="#fff4e5"/><g fill="none" stroke="#e0b13a" opacity=".6"><circle cx="200" cy="150" r="130"/></g><path d="M150 70h100l-12 170h-76z" fill="${fill}" stroke="#8a5a14" stroke-width="3" opacity=".9"/><path d="M150 70h100" stroke="#8a5a14" stroke-width="3"/><circle cx="238" cy="72" r="16" fill="#f4d03f" stroke="#8a5a14" stroke-width="2"/><path d="M190 60l10-30" stroke="#3f6a3a" stroke-width="5" stroke-linecap="round"/>`
-    : `<rect width="400" height="300" fill="#fff4e5"/><g fill="none" stroke="#e0b13a" opacity=".6"><circle cx="200" cy="150" r="130"/></g><g stroke="#b35400" stroke-width="2.2" fill="none" stroke-linecap="round" opacity=".7"><path d="M170 82c0-12 10-12 10-24s-8-14-8-22"/><path d="M202 76c0-12 10-12 10-24s-8-14-8-22"/><path d="M234 82c0-12 10-12 10-24s-8-14-8-22"/></g><path d="M96 150h208c-4 54-46 92-104 92S100 204 96 150z" fill="#d9a441" stroke="#8a5a14" stroke-width="2.5"/><ellipse cx="200" cy="150" rx="104" ry="20" fill="${fill}" stroke="#8a5a14" stroke-width="2.5"/>`;
+  const fill = { Rice: "#f6ecd0", "Dal and soup": "#e7a83c", Sabji: "#7aa24a", Sweets: "#e8b45a", Drinks: "#f3e08a", Savories: "#d9963a", Breads: "#e3b874", Baking: "#b9783f", "Chutneys and raita": "#c0392b", Salads: "#8fbf5a" }[cat] || "#e8c27a";
+  const back = `<rect width="400" height="300" fill="#fff4e5"/><g fill="none" stroke="#e0b13a" opacity=".6"><circle cx="200" cy="150" r="130"/></g>`;
+  const svg = cat === "Drinks"
+    ? back + `<path d="M150 70h100l-12 170h-76z" fill="${fill}" stroke="#8a5a14" stroke-width="3" opacity=".9"/><path d="M150 70h100" stroke="#8a5a14" stroke-width="3"/><circle cx="238" cy="72" r="16" fill="#f4d03f" stroke="#8a5a14" stroke-width="2"/><path d="M190 60l10-30" stroke="#3f6a3a" stroke-width="5" stroke-linecap="round"/>`
+    : cat === "Baking"
+    ? back + `<path d="M105 215v-62c-18-34 14-62 50-58 20-16 70-16 90 0 36-4 68 24 50 58v62z" fill="${fill}" stroke="#8a5a14" stroke-width="3" stroke-linejoin="round"/><g stroke="#8a5a14" stroke-width="3" stroke-linecap="round" fill="none"><path d="M160 112c-8 10-10 20-8 30"/><path d="M200 106c-6 10-8 22-6 34"/><path d="M240 112c-4 10-6 20-4 30"/></g><path d="M84 222h232" stroke="#8a5a14" stroke-width="5" stroke-linecap="round"/>`
+    : back + `<g stroke="#b35400" stroke-width="2.2" fill="none" stroke-linecap="round" opacity=".7"><path d="M170 82c0-12 10-12 10-24s-8-14-8-22"/><path d="M202 76c0-12 10-12 10-24s-8-14-8-22"/><path d="M234 82c0-12 10-12 10-24s-8-14-8-22"/></g><path d="M96 150h208c-4 54-46 92-104 92S100 204 96 150z" fill="#d9a441" stroke="#8a5a14" stroke-width="2.5"/><ellipse cx="200" cy="150" rx="104" ry="20" fill="${fill}" stroke="#8a5a14" stroke-width="2.5"/>`;
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 400 300"); s.setAttribute("role", "img"); s.setAttribute("aria-label", cat + " illustration"); s.innerHTML = svg; return s;
 };
-const pic = (r) => r.photos?.length ? h("img", { src: publicUrl(r.photos[0]), alt: r.title, loading: "lazy" }) : ART(r.category);
+// Starter recipe pictures ship with the app ("/recipes/..."); everyone else's are uploads.
+const picUrl = (p) => p.startsWith("/recipes/") ? p : publicUrl(p);
+const pic = (r) => r.photos?.length ? h("img", { src: picUrl(r.photos[0]), alt: r.title, loading: "lazy" }) : ART(r.category);
 const starsTxt = (v) => v ? "★★★★★".slice(0, Math.round(v)) + "☆☆☆☆☆".slice(0, 5 - Math.round(v)) : "";
+const mins = (m) => m >= 90 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}` : `${m} min`;
+const fests = (r) => (r.festivals || []).filter((f) => f !== "Ekadasi");
+
+// Versions saved without an account stay on this device.
+const myRecipes = () => { try { return JSON.parse(localStorage.getItem("fs_my_recipes") || "[]"); } catch { return []; } };
+const setMyRecipes = (l) => localStorage.setItem("fs_my_recipes", JSON.stringify(l));
+const isLocal = (id) => String(id || "").startsWith("local-");
+const loadRecipe = async (id) => isLocal(id) ? myRecipes().find((r) => r.id === id) || null : await run(sb.from("recipes").select("*").eq("id", id).maybeSingle());
+
+// What a recipe is as written, and what it can be with one of its listed choices.
+function labels(r) {
+  const d = RR.diet(r), can = (want) => RR.suits(RR.diet(RR.choose(r, RR.bestPicks(r, want))), want);
+  return { d, vegan: can({ vegan: true }), ekadasi: can({ ekadasi: true }) };
+}
+const dietBadges = (r) => { const l = labels(r); return [l.vegan ? h("span", { class: "badge ok", text: l.d.vegan === "yes" ? "Vegan" : "Vegan option" }) : null, l.ekadasi ? h("span", { class: "badge sky", text: l.d.ekadasi === "yes" ? (l.d.strict ? "Strict Ekadasi" : "Ekadasi") : "Ekadasi option" }) : null]; };
+const cautionList = (d) => d.ekadasi === "yes" && d.cautions.length ? h("div", { class: "info" }, h("strong", { text: "Before using this on Ekadasi" }), h("ul", { class: "tight" }, d.cautions.map((c) => h("li", { text: c })))) : null;
+const src = (url, text) => h("a", { href: url, target: "_blank", rel: "noopener", text });
+const ekadasiHelp = (open) => h("details", { class: "panel", open: open || null }, h("summary", { text: "How Ekadasi labels work" }),
+  h("p", {}, h("strong", { text: "Ekadasi: " }), "no grains, beans, peas or lentils, and nothing that is often mixed with flour or starch, such as asafoetida powder, most baking powder and shop-mixed masalas. Mustard and sesame seeds are left out too."),
+  h("p", {}, h("strong", { text: "Strict Ekadasi: " }), "only foods that every list we compared accepts. It leaves out tomatoes, leafy vegetables, carrots, sago and most spices."),
+  h("p", { text: "Labels come from the ingredients and the method, so they change when a recipe is changed. If an ingredient isn't recognised, no label is shown." }),
+  h("p", {}, "Traditions differ, and Caturmasya has its own rules. Follow your temple or guru. Lists compared: ", src("https://iskcondesiretree.com/page/ekadasi-observance", "ISKCON Desire Tree"), ", ", src("https://www.purebhakti.com/resources/vaisnava-calendar", "Pure Bhakti"), ", ", src("https://dipika.org.za/wp-content/uploads/2015/04/3.What-to-eat-or-not-to-eat-on-EKADASHI.pdf", "Dipika"), "."));
+const recipeTabs = (on) => h("nav", { class: "tabs", "aria-label": "Recipe sections" }, [["all", "All recipes", "#/recipes"], ["ekadasi", "Ekadasi", "#/recipes?ekadasi=1"], ["eggs", "Egg alternatives", "#/eggs"]].map(([k, l, to]) => h("a", { href: to, "aria-current": k === on ? "page" : null, text: l })));
 
 async function recipeStats() {
   const v = await run(sb.from("recipe_votes").select("recipe_id,stars,liked,cooked"));
@@ -2067,104 +2111,213 @@ async function recipeStats() {
   return m;
 }
 async function renderRecipes(q) {
-  const [list, st] = await Promise.all([run(sb.from("recipes").select("id,title,category,serves,vegan,festivals,photos,level,story").order("created_at", { ascending: false })), recipeStats()]);
-  let cat = q.get("cat") || "All", vegan = false, fest = "";
-  const search = inp({ type: "search", placeholder: "Search halava, dal, Janmashtami…", "aria-label": "Search recipes" });
-  const grid = h("div", { class: "rgrid" }), chips = h("div", { class: "chips" });
-  const fs = sel([["", "Any festival"], ...FESTS], "", { "aria-label": "Festival", style: "width:auto" });
-  const vg = h("input", { type: "checkbox" });
+  const [shared, st] = await Promise.all([run(sb.from("recipes").select("*").order("created_at", { ascending: false })), recipeStats()]);
+  const list = [...myRecipes(), ...shared].map((r) => ({ r, l: labels(r), text: fold([r.title, r.category, CAT_NOTE[r.category], ...fests(r), r.story, ...(r.ingredients || []).flatMap((g) => [g.name, ...(g.alts || []).map((a) => a.name)])].join(" ")) }));
+  let cat = CATS.includes(q.get("type")) ? q.get("type") : "All";
+  const search = inp({ type: "search", value: q.get("q") || "", placeholder: "Name or ingredient: halava, potato, coconut…", "aria-label": "Search recipes" });
+  const out = h("div", { class: "stack" }), chips = h("div", { class: "chips", role: "group", "aria-label": "Type of dish" }), count = h("p", { class: "note", role: "status" }), help = h("div"), tabs = h("div");
+  const fs = sel([["", "Any festival"], ...FESTS], q.get("festival") || "", { "aria-label": "Festival", style: "width:auto" });
+  const box = (k) => h("input", { type: "checkbox", checked: q.get(k) === "1" || null });
+  const vg = box("vegan"), ek = box("ekadasi"), strict = box("strict"), strictLabel = h("label", { class: "check" }, strict, "Strict only");
+  const score = (r) => { const s = st[r.id]; return (s?.sum || 0) / (s?.n || 1) + (s?.likes || 0) * .1 + (r.photos?.length ? .05 : 0); };
+  const card = ({ r }, want) => { const s = st[r.id], to = Object.keys(want).filter((k) => want[k]).join(","); return h("a", { class: "rcard", href: "#/recipe/" + r.id + (to ? "?for=" + to : "") }, pic(r), h("div", { class: "b" }, h("span", { class: "kick", text: `${r.category} · serves ${r.serves}` }), h("h3", { text: r.title }),
+    h("div", { class: "row" }, isLocal(r.id) ? h("span", { class: "badge", text: "On this device" }) : r.level !== "community" ? h("span", { class: "badge " + LEVELS[r.level][1], text: LEVELS[r.level][0] }) : null, dietBadges(r)),
+    h("span", { class: "note" }, [r.prep_minutes || r.cook_minutes ? mins((r.prep_minutes || 0) + (r.cook_minutes || 0)) : null, s?.likes ? `${s.likes} ♥` : null].filter(Boolean).join(" · "), s?.n ? h("span", { class: "stars", text: " " + starsTxt(s.sum / s.n) }) : null))); };
   const draw = () => {
-    chips.replaceChildren(...["All", ...CATS].map((c) => h("button", { class: "chip", "aria-pressed": c === cat ? "true" : "false", onclick: () => { cat = c; draw(); } }, c)));
-    const t = search.value.toLowerCase();
-    const l = list.filter((r) => (cat === "All" || r.category === cat) && (!vg.checked || r.vegan) && (!fs.value || (r.festivals || []).includes(fs.value)) && (!t || (r.title + " " + r.category + " " + (r.festivals || []).join(" ") + " " + (r.story || "")).toLowerCase().includes(t)))
-      .sort((a, b) => ((st[b.id]?.sum || 0) / (st[b.id]?.n || 1) + (st[b.id]?.likes || 0) * .1) - ((st[a.id]?.sum || 0) / (st[a.id]?.n || 1) + (st[a.id]?.likes || 0) * .1));
-    grid.replaceChildren(...(l.length ? l.map((r) => { const s = st[r.id]; return h("a", { class: "rcard", href: "#/recipe/" + r.id }, pic(r), h("div", { class: "b" }, h("span", { class: "kick", text: `${r.category} · serves ${r.serves}` }), h("h3", { text: r.title }),
-      h("div", { class: "row" }, h("span", { class: "badge " + LEVELS[r.level][1], text: LEVELS[r.level][0] }), r.vegan ? h("span", { class: "badge ok", text: "Vegan" }) : null),
-      h("span", { class: "note" }, s?.n ? h("span", { class: "stars", text: starsTxt(s.sum / s.n) }) : "Not rated yet", s?.likes ? ` · ${s.likes} ♥` : ""))); }) : [empty("No recipes match", list.length ? "Try another search or category." : "Be the first to share a tested recipe.", h("a", { class: "btn primary", href: "#/recipe-new" }, "Share a recipe"))]));
+    if (!ek.checked) strict.checked = false;
+    strictLabel.hidden = !ek.checked;
+    const want = { vegan: vg.checked, ekadasi: ek.checked, strict: strict.checked }, any = vg.checked || ek.checked;
+    // "ekadashi vegan kheer" in the search box works too: the diet words act as filters.
+    const words = fold(search.value).split(/\s+/).filter(Boolean), diet = { ...want };
+    const left = words.filter((w) => { if (w === "vegan") { diet.vegan = true; return false; } if (/^ek+ada(s|sh)i$/.test(w)) { diet.ekadasi = true; return false; } return true; });
+    const hit = (r) => left.length && left.every((w) => fold(r.title + " " + r.category).includes(w)) ? 1 : 0; // name and type before other matches
+    const fits = list.filter(({ r, text, l }) => (!fs.value || fests(r).includes(fs.value)) && left.every((w) => text.includes(w)) && (!diet.vegan || l.vegan) && (!(diet.ekadasi || diet.strict) || l.ekadasi) && (!(any || diet.vegan || diet.ekadasi) || RR.suits(RR.diet(RR.choose(r, RR.bestPicks(r, diet))), diet))).sort((a, b) => hit(b.r) - hit(a.r) || score(b.r) - score(a.r));
+    const of = (c) => fits.filter((x) => x.r.category === c), cats = ek.checked ? ["Baking", ...CATS.filter((c) => c !== "Baking")] : CATS;
+    chips.replaceChildren(...["All", ...CATS].map((c) => { const n = c === "All" ? fits.length : of(c).length; return h("button", { class: "chip", "aria-pressed": c === cat ? "true" : "false", disabled: (!n && c !== cat) || null, onclick: () => { cat = c; draw(); } }, `${c} (${n})`); }));
+    const shown = cat === "All" ? fits : of(cat);
+    count.textContent = shown.length === 1 ? "1 recipe" : `${shown.length} recipes`;
+    const grid = (l) => h("div", { class: "rgrid" }, l.map((x) => card(x, diet)));
+    const other = fits.filter((x) => !CATS.includes(x.r.category));
+    out.replaceChildren(...(!shown.length ? [empty("No recipes match", "Try another word, type or filter.", h("button", { class: "btn ghost", onclick: () => { search.value = ""; cat = "All"; vg.checked = ek.checked = strict.checked = false; fs.value = ""; draw(); } }, "Clear search and filters"))]
+      : left.length || cat !== "All" ? [cat !== "All" && CAT_NOTE[cat] ? h("p", { class: "note", text: CAT_NOTE[cat] }) : null, cat === "Baking" ? h("p", {}, h("a", { href: "#/eggs", text: "Baking a recipe that asks for egg? See the egg alternatives." })) : null, grid(shown)]
+      : [...cats.map((c) => [c, of(c)]), ["More", other]].filter(([, l]) => l.length).map(([c, l]) => h("section", { class: "stack", "aria-label": c }, h("div", { class: "spread" }, h("div", {}, h("h2", { text: c }), CAT_NOTE[c] ? h("p", { class: "note", text: CAT_NOTE[c] }) : null), l.length > 4 && c !== "More" ? h("button", { class: "btn ghost small", onclick: () => { cat = c; draw(); chips.scrollIntoView({ block: "center" }); } }, `See all ${l.length}`) : null), grid(c === "More" ? l : l.slice(0, 4))))));
+    help.replaceChildren(ek.checked ? ekadasiHelp() : null);
+    tabs.replaceChildren(recipeTabs(ek.checked ? "ekadasi" : "all"));
+    // Keep the search in the address, so Back returns to the same list.
+    const p = new URLSearchParams(Object.entries({ q: search.value.trim(), type: cat === "All" ? "" : cat, festival: fs.value, vegan: vg.checked ? "1" : "", ekadasi: ek.checked ? "1" : "", strict: strict.checked ? "1" : "" }).filter(([, v]) => v)).toString();
+    history.replaceState(null, "", "#/recipes" + (p ? "?" + p : "")); drawnHash = location.hash;
   };
-  search.oninput = draw; vg.onchange = draw; fs.onchange = draw; draw();
-  app.replaceChildren(h("div", { class: "head" }, h("h1", { text: "Prasadam recipes" }), h("p", { class: "sub", text: "Recipes and kitchen wisdom shared by devotees, tested at real festivals and offered with love." }),
-    h("div", { class: "row" }, h("div", { style: "flex:1 1 260px" }, search), S.user ? h("a", { class: "btn primary", href: "#/recipe-new" }, "+ Share a recipe") : h("a", { class: "btn ghost", href: "#/" }, "Sign in to share"))),
-    h("div", { class: "row", style: "margin-bottom:14px" }, chips, fs, h("label", { class: "check" }, vg, "Vegan only")), grid);
+  search.oninput = vg.onchange = ek.onchange = strict.onchange = fs.onchange = draw;
+  app.replaceChildren(h("div", { class: "head" }, h("h1", { text: "Prasadam recipes" }), h("p", { class: "sub", text: "Free for everyone to cook, share and change to suit your kitchen." }),
+    h("div", { class: "row" }, h("div", { style: "flex:1 1 260px" }, search), S.user ? h("a", { class: "btn primary", href: "#/recipe-new" }, "+ Share a recipe") : h("a", { class: "btn ghost", href: "#/signin" }, "Sign in to share"))),
+    tabs, h("div", { class: "stack", style: "margin-bottom:18px" }, chips, h("div", { class: "row filters" }, h("label", { class: "check" }, vg, "Vegan"), h("label", { class: "check" }, ek, "Ekadasi"), strictLabel, fs, count), help), out);
+  draw();
 }
-async function renderRecipe(id) {
-  const r = await run(sb.from("recipes").select("*").eq("id", id).maybeSingle());
+
+// ---------- egg alternatives ----------
+const eggBadges = (e) => [e.vegan === true ? h("span", { class: "badge ok", text: "Vegan" }) : e.vegan === false ? h("span", { class: "badge", text: "Not vegan" }) : null, e.ek === "no" ? h("span", { class: "badge red", text: "Not for Ekadasi" }) : h("span", { class: "badge sky", text: e.ek === "yes" ? "Ekadasi" : "Ekadasi: check first" })];
+function renderEggs() {
+  let pick = "All";
+  const chips = h("div", { class: "chips", role: "group", "aria-label": "Show" }), out = h("div", { class: "stack" });
+  const draw = () => {
+    chips.replaceChildren(...["All", "Vegan", "Ekadasi", "Vegan and Ekadasi"].map((c) => h("button", { class: "chip", "aria-pressed": c === pick ? "true" : "false", onclick: () => { pick = c; draw(); } }, c)));
+    const ok = (e) => pick === "All" || ((!pick.startsWith("Vegan") || e.vegan) && (!pick.endsWith("Ekadasi") || e.ek !== "no"));
+    out.replaceChildren(...RR.EGGS.map(([t, note, l]) => [t, note, l.filter(ok)]).filter(([, , l]) => l.length).map(([t, note, l]) => h("section", { class: "stack", "aria-label": t }, h("div", {}, h("h2", { text: t }), h("p", { class: "note", text: note })),
+      h("div", { class: "grid" }, l.map((e) => h("div", { class: "card" }, h("h3", { text: e.name }), h("p", {}, h("strong", { text: e.amount })), h("div", { class: "row" }, t === "Not offerable" ? h("span", { class: "badge red", text: "Contains onion" }) : eggBadges(e)), e.best ? h("p", { class: "note", text: "Good for: " + e.best }) : null, h("p", { class: "note", text: e.note })))))));
+  };
+  draw();
+  app.replaceChildren(h("div", { class: "head" }, h("h1", { text: "Egg alternatives for baking" }), h("p", { class: "sub", text: "What to use when a family recipe asks for egg." })), recipeTabs("eggs"),
+    h("div", { class: "stack" }, h("p", { text: "Each amount replaces one large egg. They work best in recipes with one or two eggs. For three or more, choose a recipe that was written without egg." }), chips, out,
+      h("p", { class: "note" }, "Home amounts mostly follow ", src("https://www.kingarthurbaking.com/blog/2021/01/21/guide-for-substituting-eggs-best-egg-replacers", "King Arthur Baking"), " and ", src("https://dane.extension.wisc.edu/files/2025/03/Egg-Substitutes-for-Baking-Eggs.pdf", "UW-Madison Extension"), ". Store products were checked on January 1, 2027. “Check first” means the listed ingredients have no grain or beans, but starches and baking soda are left out by some traditions.")));
+}
+const eggPanel = () => h("details", { class: "panel", style: "margin-top:18px" }, h("summary", { text: "Egg alternatives for your other baking" }), h("p", { class: "note", text: "This recipe has no egg. If another recipe asks for one, use any of these in place of each large egg." }),
+  h("ul", { class: "ing wide" }, RR.EGGS[0][2].slice(0, 6).map((e) => h("li", {}, h("span", {}, h("strong", { text: e.name }), ": " + e.amount), h("span", { class: "row" }, eggBadges(e))))), h("a", { class: "btn ghost small", href: "#/eggs" }, "See all, with store products"));
+
+async function renderRecipe(id, q) {
+  const r = await loadRecipe(id), local = isLocal(id);
   if (!r) { app.replaceChildren(h("div", { class: "pad" }, empty("Recipe not found", "It may have been removed.", h("a", { class: "btn primary", href: "#/recipes" }, "All recipes")))); return; }
-  const votes = await run(sb.from("recipe_votes").select("*").eq("recipe_id", id));
+  const [votes, base] = await Promise.all([local ? [] : run(sb.from("recipe_votes").select("*").eq("recipe_id", id)), r.based_on ? run(sb.from("recipes").select("id,title").eq("id", r.based_on).maybeSingle()).catch(() => null) : null]);
   const mine = S.user ? votes.find((v) => v.user_id === S.user.id) || {} : {};
   const rated = votes.filter((v) => v.stars);
   const avg = rated.length ? rated.reduce((a, v) => a + v.stars, 0) / rated.length : 0;
-  let serves = r.serves;
-  const scaleIn = inp({ type: "number", min: 1, value: serves, style: "width:110px", "aria-label": "Servings" });
-  const ingList = h("ul", { class: "ing" });
-  const drawIng = () => { const f = num(scaleIn.value) / Math.max(1, r.serves); ingList.replaceChildren(...(r.ingredients || []).map((g) => h("li", {}, h("span", { class: "q", text: showQty(num(g.q) * f, g.unit) }), h("span", { text: g.name })))); };
-  scaleIn.oninput = drawIng; drawIng();
+  // Came from a filtered list: start with the choices that match it.
+  const want = Object.fromEntries((q.get("for") || "").split(",").filter(Boolean).map((k) => [k, true]));
+  const picks = Object.keys(want).length ? RR.bestPicks(r, want) : {};
+  const scaleIn = inp({ type: "number", min: 1, value: r.serves, style: "width:110px", "aria-label": "Servings" });
+  const ingBox = h("div", { class: "stack" }), steps = h("ol", { class: "steps" }), diet = h("div", { class: "stack" }), tweak = h("a", { class: "btn primary" }, "Change ingredients");
+  const menuNote = h("p", { class: "note", hidden: true, text: "A program menu uses the first choice on each line. To plan with yours, change the recipe and save your version." });
+  const draw = () => {
+    const now = RR.choose(r, picks), d = RR.diet(now), f = num(scaleIn.value) / Math.max(1, r.serves), groups = [];
+    now.ingredients.forEach((g, i) => { const t = r.ingredients[i].group || ""; if (!groups.length || groups.at(-1)[0] !== t) groups.push([t, []]); groups.at(-1)[1].push([g, i]); });
+    ingBox.replaceChildren(...groups.flatMap(([t, l]) => [t ? h("h3", { text: t }) : null, h("ul", { class: "ing" }, l.map(([g, i]) => {
+      const o = r.ingredients[i], opts = [o, ...(o.alts || [])], note = opts[picks[i] || 0].note;
+      const choice = opts.length > 1 ? sel(opts.map((a, n) => [n, a.name]), picks[i] || 0, { "aria-label": "Choose: " + opts.map((a) => a.name).join(" or ") }) : null;
+      if (choice) choice.onchange = () => { picks[i] = +choice.value; draw(); ingBox.querySelectorAll("select")[[...Object.keys(r.ingredients)].filter((k) => r.ingredients[k].alts?.length).indexOf(String(i))]?.focus(); };
+      return h("li", {}, h("span", { class: "q", text: showQty(num(g.q) * f, g.unit) }), h("span", {}, choice || g.name, note ? h("span", { class: "note", style: "display:block", text: note }) : null));
+    }))]));
+    steps.replaceChildren(...now.steps.map((s) => { const m = /^([^:.]{2,45}): (.+)$/s.exec(s); return h("li", {}, m ? [h("strong", { text: m[1] + ". " }), m[2]] : s); }));
+    diet.replaceChildren(h("div", { class: "row", role: "status" }, d.vegan === "yes" ? h("span", { class: "badge ok", text: "Vegan" }) : h("span", { class: "badge", text: d.vegan === "no" ? "Not vegan" : "Vegan: not sure" }), d.ekadasi === "yes" ? h("span", { class: "badge sky", text: d.strict ? "Strict Ekadasi" : "Ekadasi" }) : h("span", { class: "badge", text: d.ekadasi === "no" ? "Not for Ekadasi" : "Ekadasi: not sure" })),
+      d.vegan !== "yes" || d.ekadasi !== "yes" ? h("p", { class: "note", text: [d.vegan !== "yes" ? "Vegan: " + d.veganWhy[0].toLowerCase() + d.veganWhy.slice(1) + "." : null, d.ekadasi !== "yes" ? "Ekadasi: " + d.ekadasiWhy[0].toLowerCase() + d.ekadasiWhy.slice(1) + "." : null].filter(Boolean).join(" ") }) : null, cautionList(d));
+    const p = Object.entries(picks).filter(([, n]) => n).map((x) => x.join(".")).join("-");
+    menuNote.hidden = !p; tweak.href = "#/recipe-tweak/" + id + (p ? "?choices=" + p : "");
+  };
+  scaleIn.oninput = draw; draw();
   const vote = async (patch) => { if (!S.user) { toast("Sign in to rate"); return; } try { await run(sb.from("recipe_votes").upsert({ recipe_id: id, user_id: S.user.id, ...mine, ...patch })); render(); } catch (e) { oops(e); } };
   const rate = h("div", { class: "rate", role: "group", "aria-label": "Your rating" }, [1, 2, 3, 4, 5].map((n) => h("button", { class: (mine.stars || 0) >= n ? "f" : null, "aria-label": `${n} star${n > 1 ? "s" : ""}`, onclick: () => vote({ stars: n }) }, "★")));
   let addMenu = null;
   const leadOrgs = S.orgs.filter((o) => isLeader(o.id));
-  if (leadOrgs.length) {
+  if (leadOrgs.length && !local) {
     const evs = await run(sb.from("events").select("id,title,starts_at,expected,kind,kids_pct,hours,setting,settings").in("org_id", leadOrgs.map((o) => o.id)).order("starts_at", { ascending: false }).limit(30));
     if (evs.length) {
       const es = sel(evs.map((e) => [e.id, `${e.title} (${fmtDate(e.starts_at, { month: "short", day: "numeric" })})`]), evs[0].id, { "aria-label": "Program", style: "width:auto" });
-      addMenu = h("form", { class: "row", onsubmit: async (e) => { e.preventDefault(); const ev = evs.find((x) => x.id === es.value); try { await run(sb.from("menu_items").insert({ event_id: ev.id, recipe_id: id, plates: calc(ev).plates })); toast("Added to the menu"); } catch (er) { oops(er); } } }, es, h("button", { class: "btn ghost small", type: "submit" }, "Add to program menu"));
+      addMenu = h("div", {}, h("form", { class: "row", onsubmit: async (e) => { e.preventDefault(); const ev = evs.find((x) => x.id === es.value); try { await run(sb.from("menu_items").insert({ event_id: ev.id, recipe_id: id, plates: calc(ev).plates })); toast("Added to the menu"); } catch (er) { oops(er); } } }, es, h("button", { class: "btn ghost small", type: "submit" }, "Add to program menu")), menuNote);
     }
   }
-  const canEdit = S.user && (r.author === S.user.id || S.appAdmin);
-  app.replaceChildren(h("a", { class: "note", href: "#/recipes", style: "display:inline-block;padding-top:16px" }, "← All recipes"),
-    h("div", { class: "hero" }, h("div", {}, h("div", { class: "photo" }, pic(r)), r.photos?.length > 1 ? h("div", { class: "row", style: "margin-top:8px" }, r.photos.slice(1).map((p) => h("img", { src: publicUrl(p), alt: "", style: "width:90px;height:68px;object-fit:cover;border-radius:10px" }))) : null),
-      h("div", { class: "stack" }, h("span", { class: "kick", text: `${r.category}${r.festivals?.length ? " · " + r.festivals.join(", ") : ""}` }), h("h1", { text: r.title }),
-        h("div", { class: "row" }, h("span", { class: "badge " + LEVELS[r.level][1], text: LEVELS[r.level][0] }), r.vegan ? h("span", { class: "badge ok", text: "Vegan" }) : null, avg ? h("span", { class: "stars", text: starsTxt(avg) + ` (${rated.length})` }) : h("span", { class: "note", text: "Not rated yet" })),
+  const canEdit = local || (S.user && (r.author === S.user.id || S.appAdmin));
+  const facts = [r.prep_minutes ? `Prep ${mins(r.prep_minutes)}` : null, r.cook_minutes ? `${r.category === "Baking" ? "Bake" : "Cook"} ${mins(r.cook_minutes)}` : null, r.yield || `Serves ${r.serves}`].filter(Boolean);
+  app.replaceChildren(h("a", { class: "note", href: "#/recipes", style: "display:inline-block;padding-top:16px", onclick: (e) => { if (S.fromList) { e.preventDefault(); history.back(); } } }, "← All recipes"),
+    h("div", { class: "hero" }, h("div", {}, h("div", { class: "photo" }, pic(r)), r.photos?.length > 1 ? h("div", { class: "row", style: "margin-top:8px" }, r.photos.slice(1).map((p) => h("img", { src: picUrl(p), alt: "", style: "width:90px;height:68px;object-fit:cover;border-radius:10px" }))) : null),
+      h("div", { class: "stack" }, h("span", { class: "kick", text: [r.category, ...fests(r)].join(" · ") }), h("h1", { text: r.title }), h("p", { class: "facts", text: facts.join(" · ") }), diet,
         r.story ? h("p", { class: "story", text: r.story }) : null,
-        h("div", { class: "row" }, rate, h("button", { class: "pill", "aria-pressed": mine.liked ? "true" : "false", onclick: () => vote({ liked: !mine.liked }) }, `♥ ${votes.filter((v) => v.liked).length}`), h("button", { class: "pill", "aria-pressed": mine.cooked ? "true" : "false", onclick: () => vote({ cooked: !mine.cooked }) }, `I cooked this · ${votes.filter((v) => v.cooked).length}`)),
-        addMenu, h("p", { class: "note", text: [r.author_name ? "Shared by " + r.author_name : null, r.source ? "Source: " + r.source : null].filter(Boolean).join(" · ") }),
-        canEdit ? h("div", { class: "row" }, h("a", { class: "btn ghost small", href: "#/recipe-edit/" + r.id }, "Edit"), S.appAdmin ? levelPicker(r) : null) : null)),
-    h("div", { class: "cols" }, h("div", { class: "panel" }, h("h2", { text: "Ingredients" }), h("label", { class: "row", style: "font-weight:600" }, "Servings", scaleIn), ingList),
-      h("div", { class: "panel" }, h("h2", { text: "Method" }), h("ol", { class: "steps" }, (r.steps || []).map((s) => h("li", { text: s }))))),
+        h("div", { class: "row" }, tweak, canEdit ? h("a", { class: "btn ghost", href: "#/recipe-edit/" + r.id }, "Edit") : null),
+        local ? h("p", { class: "info", text: "Saved on this device only. Sign in and press Edit to put it in the shared library." }) : h("div", { class: "row" }, rate, avg ? h("span", { class: "stars", text: starsTxt(avg) + ` (${rated.length})` }) : null, h("button", { class: "pill", "aria-pressed": mine.liked ? "true" : "false", onclick: () => vote({ liked: !mine.liked }) }, `♥ ${votes.filter((v) => v.liked).length}`), h("button", { class: "pill", "aria-pressed": mine.cooked ? "true" : "false", onclick: () => vote({ cooked: !mine.cooked }) }, `I cooked this · ${votes.filter((v) => v.cooked).length}`)),
+        addMenu, h("p", { class: "note" }, base ? ["Based on ", h("a", { href: "#/recipe/" + base.id, text: base.title }), r.author_name || r.source ? " · " : null] : null, [r.author_name ? "Shared by " + r.author_name : null, r.source ? "Source: " + r.source : null].filter(Boolean).join(" · ")),
+        S.appAdmin && !local ? levelPicker(r) : null)),
+    h("div", { class: "cols" }, h("div", { class: "panel" }, h("h2", { text: "Ingredients" }), h("label", { class: "row", style: "font-weight:600" }, "Servings", scaleIn), ingBox),
+      h("div", { class: "panel" }, h("h2", { text: "Method" }), steps)),
     h("div", { class: "cols3", style: "margin-top:18px" }, r.tips ? h("div", { class: "panel" }, h("h3", { text: "Kitchen tips" }), h("p", { style: "white-space:pre-line", text: r.tips })) : null,
-      r.vegan_note ? h("div", { class: "panel" }, h("h3", { text: "Vegan option" }), h("p", { style: "white-space:pre-line", text: r.vegan_note })) : null));
+      r.vegan_note ? h("div", { class: "panel" }, h("h3", { text: "Vegan option" }), h("p", { style: "white-space:pre-line", text: r.vegan_note })) : null), r.category === "Baking" ? eggPanel() : null);
 }
 function levelPicker(r) {
   const s = sel(Object.entries(LEVELS).map(([k, v]) => [k, v[0]]), r.level, { "aria-label": "Trust level", style: "width:auto;min-height:38px" });
   s.onchange = async () => { try { await run(sb.from("recipes").update({ level: s.value, confirmed_by: S.user.id }).eq("id", r.id)); toast("Trust level updated"); } catch (e) { oops(e); } };
   return s;
 }
-async function renderRecipeForm(id) {
-  if (!S.user) return renderSignIn();
-  const r = id ? await run(sb.from("recipes").select("*").eq("id", id).maybeSingle()) : { category: "Sabji", serves: 10, ingredients: [{ q: "", unit: "", name: "" }], steps: [""], festivals: [], photos: [] };
+// One form for three jobs: share a new recipe, edit your own, or change anyone's into your own version (tweak).
+async function renderRecipeForm(id, tweak, q) {
+  const local = isLocal(id);
+  if (!S.user && !tweak && !local) return renderSignIn();
+  let r = id ? await loadRecipe(id) : { category: "Sabji", serves: 10, ingredients: [{ q: "", unit: "", name: "" }], steps: [""], festivals: [], photos: [] };
   if (!r) { app.replaceChildren(h("div", { class: "pad" }, empty("Recipe not found", "It may have been removed.", h("a", { class: "btn primary", href: "#/recipes" }, "All recipes")))); return; }
-  const title = inp({ required: true, value: r.title || "" }), cat = sel(CATS, r.category), serves = inp({ type: "number", min: 1, value: r.serves });
+  const orig = r;
+  if (tweak) {
+    const picks = Object.fromEntries((q?.get("choices") || "").split("-").filter(Boolean).map((x) => x.split(".")));
+    r = { ...RR.choose(r, picks), photos: r.photos?.filter((p) => p.startsWith("/recipes/")) || [], title: r.title + " (my version)", source: null };
+    r.ingredients = r.ingredients.map(({ alts, note, ...g }) => g);
+  }
+  const title = inp({ required: true, value: r.title || "" }), cat = sel(CATS.includes(r.category) ? CATS : [r.category, ...CATS], r.category), serves = inp({ type: "number", min: 1, value: r.serves });
+  const prep = inp({ type: "number", min: 0, max: 10000, value: r.prep_minutes ?? "" }), cook = inp({ type: "number", min: 0, max: 10000, value: r.cook_minutes ?? "" }), makes = inp({ value: r.yield || "", maxlength: 200, placeholder: "1 loaf, 24 laddus" });
   const story = h("textarea", { placeholder: "Where this recipe comes from, who taught it, when it's served.", value: r.story || "" });
   const tips = h("textarea", { placeholder: "Large-batch tips, timing, pot sizes.", value: r.tips || "" });
-  const vnote = h("textarea", { placeholder: "How to make it vegan (e.g., coconut milk for milk, oil for ghee).", value: r.vegan_note || "" });
-  const vegan = h("input", { type: "checkbox", checked: r.vegan || null }), source = inp({ value: r.source || "", placeholder: "Family recipe, temple kitchen, book title and page" });
-  const fests = new Set(r.festivals || []); const photos = [...(r.photos || [])];
-  const ingBox = h("div", { class: "stack" }), stepBox = h("div", { class: "stack" }), photoBox = h("div", { class: "row" });
-  let ings = (r.ingredients?.length ? r.ingredients : [{ q: "", unit: "", name: "" }]).map((g) => ({ ...g })), steps = [...(r.steps?.length ? r.steps : [""])];
-  const warn = h("div");
-  const check = () => { const txt = (ings.map((g) => g.name).join(" ") + " " + steps.join(" ")).toLowerCase(); const bad = BLOCK.filter((b) => new RegExp("\\b" + b + "\\b").test(txt)); warn.replaceChildren(...(bad.length ? [h("p", { class: "warn", text: `Not offerable to Krishna: ${[...new Set(bad)].join(", ")}. Please remove these.` })] : [])); return !bad.length; };
-  const drawIng = () => ingBox.replaceChildren(...ings.map((g, i) => h("div", { class: "irow" },
+  const source = inp({ value: r.source || "", placeholder: "Family recipe, temple kitchen, book title and page" });
+  const chosen = new Set(fests(r)); const photos = [...(r.photos || [])];
+  const ingBox = h("div", { class: "stack" }), stepBox = h("div", { class: "stack" }), photoBox = h("div", { class: "row" }), diet = h("div", { class: "stack", role: "status" });
+  let ings = (r.ingredients?.length ? r.ingredients : [{ q: "", unit: "", name: "" }]).map((g) => ({ ...g })), steps = [...(r.steps?.length ? r.steps : [""])], named = !tweak;
+  title.oninput = () => { named = true; };
+  const warn = h("div"), said = h("div", { class: "stack" });
+  const now = () => ({ ingredients: ings, steps });
+  const check = () => { const bad = [...new Set(RR.blocked(ings.map((g) => g.name).join(" ") + " " + steps.join(" ")))]; warn.replaceChildren(...(bad.length ? [h("p", { class: "warn" }, `Not offerable to Krishna: ${bad.join(", ")}. Please remove or change these. `, bad.some((b) => /^egg/.test(b)) ? h("a", { href: "#/eggs", target: "_blank", text: "See egg alternatives" }) : null)] : [])); drawDiet(); return !bad.length; };
+  const addTip = (t) => { if (t && !tips.value.includes(t)) tips.value = (tips.value.trim() + "\n" + t).trim(); };
+  const load = (n) => { ings = n.ingredients; steps = n.steps; drawIng(); drawSteps(); check(); };
+  const goal = (g) => {
+    const c = RR.convert({ ingredients: ings.filter((x) => x.name.trim()), steps }, g), word = g === "vegan" ? "vegan" : "Ekadasi";
+    if (c.stuck.length) { said.replaceChildren(h("p", { class: "caution" }, `${c.stuck.join(", ")} can't simply be swapped here: the dish would need a different method. `, g === "ekadasi" ? h("a", { href: "#/recipes?ekadasi=1", text: "See Ekadasi recipes" }) : "Change that line yourself below.")); return; }
+    load(c.recipe); c.notes.forEach(addTip);
+    const d = RR.diet(c.recipe);
+    if (!named) title.value = `${orig.title} (${[d.vegan === "yes" ? "vegan" : null, d.ekadasi === "yes" ? "Ekadasi" : null].filter(Boolean).join(", ") || "my version"})`;
+    said.replaceChildren(h("div", { class: "info" }, h("strong", { text: d[g] === "yes" ? `Now ${word}` : "Changed, but check the method" }), h("ul", { class: "tight" }, c.changed.map((t) => h("li", { text: t[0].toUpperCase() + t.slice(1) }))), h("p", { class: "note", text: "Try a small batch first. Cooking time and texture can change." })));
+  };
+  const drawDiet = () => {
+    const d = RR.diet(now()), row = (k, yes, why) => h("div", { class: "spread" }, h("div", { style: "flex:1 1 200px" }, h("strong", { text: (k === "vegan" ? "Vegan: " : "Ekadasi: ") + ({ yes: yes, no: "no", unsure: "not sure" })[d[k]] }), why ? h("span", { class: "note", style: "display:block", text: why }) : null), d[k] === "no" ? h("button", { type: "button", class: "btn ghost small", onclick: () => goal(k) }, k === "vegan" ? "Make it vegan" : "Make it Ekadasi") : null);
+    diet.replaceChildren(row("vegan", "yes", d.veganWhy), row("ekadasi", d.strict ? "yes, strict" : "yes", d.ekadasiWhy), cautionList(d));
+  };
+  const swapSel = (g, i) => {
+    const l = RR.swapsFor(g.name); if (!l.length) return null;
+    const tag = (s) => s.to ? [s.vegan ? "vegan" : null, s.ek ? "Ekadasi" : null].filter(Boolean).join(", ") : "";
+    const s = sel([["", "Swap for…"], ...l.map((x, n) => [n, x.to ? x.to + (tag(x) ? ` (${tag(x)})` : "") : "leave it out"])], "", { "aria-label": `Swap ${g.name}`, class: "swap" });
+    s.onchange = () => { const x = l[s.value]; if (!x) return; const key = g.name; let n = RR.swap(now(), i, x); if (!x.to) n.steps = n.steps.map((t) => RR.dropMention(t, RR.look(key).keys[0])); load(n); addTip(x.note && `${x.to[0].toUpperCase() + x.to.slice(1)}: ${x.note}`); toast(x.to ? `${key} changed to ${x.to}` : `${key} left out`); };
+    return s;
+  };
+  const drawIng = () => ingBox.replaceChildren(...ings.flatMap((g, i) => [g.group && g.group !== ings[i - 1]?.group ? h("h3", { text: g.group }) : null, h("div", { class: "irow" },
     inp({ value: g.q, placeholder: "2", "aria-label": "Amount", oninput: (e) => { g.q = e.target.value; } }), inp({ value: g.unit, placeholder: "cups", list: "units", "aria-label": "Unit", oninput: (e) => { g.unit = e.target.value; } }),
-    inp({ value: g.name, placeholder: "basmati rice", "aria-label": "Ingredient", oninput: (e) => { g.name = e.target.value; check(); } }), h("button", { type: "button", class: "btn ghost", "aria-label": "Remove", onclick: () => { ings.splice(i, 1); drawIng(); } }, "×"))), h("button", { type: "button", class: "btn ghost small", onclick: () => { ings.push({ q: "", unit: "", name: "" }); drawIng(); } }, "+ Ingredient"));
-  const drawSteps = () => stepBox.replaceChildren(...steps.map((s, i) => h("div", { class: "row", style: "align-items:start" }, h("textarea", { value: s, style: "flex:1;min-height:60px", "aria-label": `Step ${i + 1}`, oninput: (e) => { steps[i] = e.target.value; check(); } }), h("button", { type: "button", class: "btn ghost", "aria-label": "Remove", onclick: () => { steps.splice(i, 1); drawSteps(); } }, "×"))), h("button", { type: "button", class: "btn ghost small", onclick: () => { steps.push(""); drawSteps(); } }, "+ Step"));
-  const drawPhotos = () => photoBox.replaceChildren(...photos.map((p, i) => h("div", { style: "position:relative" }, h("img", { src: publicUrl(p), alt: "", style: "width:96px;height:72px;object-fit:cover;border-radius:10px" }), h("button", { type: "button", class: "btn ghost small", onclick: () => { photos.splice(i, 1); drawPhotos(); } }, "Remove"))),
-    h("label", { class: "btn ghost small" }, "+ Photo", h("input", { type: "file", accept: "image/*", style: "display:none", onchange: async (e) => { const f = e.target.files[0]; if (!f) return; try { photos.push(await upload(f)); drawPhotos(); } catch (er) { oops(er); } } })));
-  drawIng(); drawSteps(); drawPhotos();
-  app.replaceChildren(h("div", { class: "head" }, h("h1", { text: id ? "Edit recipe" : "Share a recipe" }), h("p", { class: "note", text: "Write it the way you cook it. Others will confirm and rate it." })),
+    inp({ value: g.name, placeholder: "basmati rice", "aria-label": "Ingredient", oninput: (e) => { g.name = e.target.value; check(); },
+      // Typing a different food also updates the method, as a swap does.
+      onfocus: (e) => { e.target._was = g.name; }, onchange: (e) => { steps = RR.renameInSteps(steps, e.target._was || "", g.name.trim(), ings); drawIng(); drawSteps(); check(); } }), h("button", { type: "button", class: "btn ghost", "aria-label": "Remove " + (g.name || "ingredient"), onclick: () => { ings.splice(i, 1); drawIng(); check(); } }, "×"), swapSel(g, i),
+    g.alts?.length ? h("p", { class: "note swap", text: "Other choices on this line: " + g.alts.map((a) => a.name).join(", ") }) : null)]), h("button", { type: "button", class: "btn ghost small", onclick: () => { ings.push({ q: "", unit: "", name: "", ...(ings.at(-1)?.group ? { group: ings.at(-1).group } : {}) }); drawIng(); } }, "+ Ingredient"));
+  const drawSteps = () => stepBox.replaceChildren(...steps.map((s, i) => h("div", { class: "row", style: "align-items:start" }, h("textarea", { value: s, style: "flex:1;min-height:84px", "aria-label": `Step ${i + 1}`, oninput: (e) => { steps[i] = e.target.value; check(); } }), h("button", { type: "button", class: "btn ghost", "aria-label": `Remove step ${i + 1}`, onclick: () => { steps.splice(i, 1); drawSteps(); check(); } }, "×"))), h("button", { type: "button", class: "btn ghost small", onclick: () => { steps.push(""); drawSteps(); } }, "+ Step"));
+  const drawPhotos = () => photoBox.replaceChildren(...photos.map((p, i) => h("div", { style: "position:relative" }, h("img", { src: picUrl(p), alt: "", style: "width:96px;height:72px;object-fit:cover;border-radius:10px" }), h("button", { type: "button", class: "btn ghost small", onclick: () => { photos.splice(i, 1); drawPhotos(); } }, "Remove"))),
+    S.user ? h("label", { class: "btn ghost small" }, "+ Photo", h("input", { type: "file", accept: "image/*", style: "display:none", onchange: async (e) => { const f = e.target.files[0]; if (!f) return; try { photos.push(await upload(f)); drawPhotos(); } catch (er) { oops(er); } } })) : null);
+  drawIng(); drawSteps(); drawPhotos(); check();
+  const whole = (v) => v.value === "" ? null : Math.max(0, Math.round(num(v.value)));
+  const save = async (e) => {
+    e.preventDefault(); if (!check()) { toast("Please remove items that can't be offered"); return; }
+    const row = { title: title.value.trim(), category: cat.value, serves: Math.max(1, Math.round(num(serves.value))), prep_minutes: whole(prep), cook_minutes: whole(cook), yield: makes.value.trim() || null, story: story.value.trim() || null, tips: tips.value.trim() || null, source: source.value.trim() || null, festivals: [...chosen], photos,
+      ingredients: ings.filter((g) => g.name.trim()).map((g) => ({ ...g, q: num(g.q), unit: String(g.unit || "").trim(), name: g.name.trim() })), steps: steps.map((s) => s.trim()).filter(Boolean), updated_at: new Date().toISOString() };
+    if (!row.ingredients.length) { toast("Add at least one ingredient"); return; }
+    row.vegan = RR.diet(row).vegan === "yes"; // kept for backups; pages work the label out again
+    try {
+      if (id && !tweak && !local) await run(sb.from("recipes").update(row).eq("id", id));
+      else {
+        row.based_on = tweak && !local ? id : orig.based_on || null;
+        const old = local && !tweak ? id : null;
+        if (S.user) { const made = await run(sb.from("recipes").insert({ ...row, author: S.user.id, author_name: S.profile?.name || null }).select("id").single()); if (old) setMyRecipes(myRecipes().filter((x) => x.id !== old)); id = made.id; }
+        else { const nid = old || "local-" + crypto.randomUUID(); try { setMyRecipes([{ ...row, id: nid, level: "community" }, ...myRecipes().filter((x) => x.id !== nid)]); } catch { toast("This browser doesn't allow saving here. Sign in to save."); return; } id = nid; }
+      }
+      toast(S.user ? "Recipe saved" : "Saved on this device"); S.fromList = false; go("#/recipe/" + id);
+    } catch (er) { oops(er); }
+  };
+  const del = id && !tweak ? h("button", { type: "button", class: "btn ghost danger", onclick: async () => { if (!confirm("Delete this recipe?")) return; try { if (local) setMyRecipes(myRecipes().filter((x) => x.id !== id)); else await run(sb.from("recipes").delete().eq("id", id)); go("#/recipes"); } catch (er) { oops(er); } } }, "Delete") : null;
+  const about = h("fieldset", { class: "panel" }, h("legend", { text: "About" }), field("Title", title), h("div", { class: "two" }, field("Type", cat), field("Serves", serves), field("Prep minutes", prep), field("Cooking minutes", cook)), field("Makes", makes), tweak ? null : field("Story", story),
+        tweak ? null : h("div", { class: "chips", role: "group", "aria-label": "Festivals" }, FESTS.map((f) => { const b = h("button", { type: "button", class: "chip", "aria-pressed": chosen.has(f) ? "true" : "false" }, f); b.onclick = () => { chosen.has(f) ? chosen.delete(f) : chosen.add(f); b.setAttribute("aria-pressed", chosen.has(f)); }; return b; })));
+  const kitchen = [h("fieldset", { class: "panel" }, h("legend", { text: "Ingredients" }), ingBox, warn),
+      h("fieldset", { class: "panel" }, h("legend", { text: "Method" }), stepBox)];
+  app.replaceChildren(h("div", { class: "head" }, h("h1", { text: tweak ? "Make it your own" : id ? "Edit recipe" : "Share a recipe" }), h("p", { class: "note" }, tweak ? ["Starting from ", h("a", { href: "#/recipe/" + id, text: orig.title }), ". The original stays as it is."] : "Write it the way you cook it. Others will confirm and rate it.")),
     h("datalist", { id: "units" }, Object.keys(UNITS).map((u) => h("option", { value: u }))),
-    h("form", { class: "f", style: "max-width:800px", onsubmit: async (e) => {
-      e.preventDefault(); if (!check()) { toast("Please remove items that can't be offered"); return; }
-      const row = { title: title.value.trim(), category: cat.value, serves: Math.max(1, Math.round(num(serves.value))), story: story.value.trim() || null, tips: tips.value.trim() || null, vegan: vegan.checked, vegan_note: vnote.value.trim() || null, source: source.value.trim() || null, festivals: [...fests], photos,
-        ingredients: ings.filter((g) => g.name.trim()).map((g) => ({ q: num(g.q), unit: g.unit.trim(), name: g.name.trim() })), steps: steps.map((s) => s.trim()).filter(Boolean), updated_at: new Date().toISOString() };
-      try { if (id) await run(sb.from("recipes").update(row).eq("id", id)); else { const made = await run(sb.from("recipes").insert({ ...row, author: S.user.id, author_name: S.profile?.name || null }).select("id").single()); id = made.id; }
-        toast("Recipe saved"); go("#/recipe/" + id); } catch (er) { oops(er); }
-    } },
-      h("fieldset", { class: "panel" }, h("legend", { text: "About" }), field("Title", title), h("div", { class: "two" }, field("Category", cat), field("Serves", serves)), field("Story", story),
-        h("div", { class: "chips", role: "group", "aria-label": "Festivals" }, FESTS.map((f) => { const b = h("button", { type: "button", class: "chip", "aria-pressed": fests.has(f) ? "true" : "false" }, f); b.onclick = () => { fests.has(f) ? fests.delete(f) : fests.add(f); b.setAttribute("aria-pressed", fests.has(f)); }; return b; }))),
-      h("fieldset", { class: "panel" }, h("legend", { text: "Ingredients" }), ingBox, warn),
-      h("fieldset", { class: "panel" }, h("legend", { text: "Method" }), stepBox),
-      h("fieldset", { class: "panel" }, h("legend", { text: "Photos, tips and vegan option" }), photoBox, field("Kitchen tips", tips), h("label", { class: "check" }, vegan, "This recipe is vegan as written"), field("Vegan option", vnote), field("Source", source, "Please don't copy whole recipes from books without the author's permission.")),
-      h("div", { class: "row" }, h("button", { class: "btn primary", type: "submit" }, "Save recipe"), id ? h("button", { type: "button", class: "btn ghost danger", onclick: async () => { if (!confirm("Delete this recipe?")) return; try { await run(sb.from("recipes").delete().eq("id", id)); go("#/recipes"); } catch (er) { oops(er); } } }, "Delete") : null)));
+    h("form", { class: "f", style: "max-width:800px", onsubmit: save },
+      h("fieldset", { class: "panel" }, h("legend", { text: "Labels" }), h("p", { class: "note", text: "Worked out from the ingredients and method as you change them." }), diet, said),
+      ...(tweak ? [...kitchen, about] : [about, ...kitchen]),
+      h("fieldset", { class: "panel" }, h("legend", { text: tweak ? "Tips" : "Photos and tips" }), tweak && !S.user ? null : photoBox, field("Kitchen tips", tips), tweak ? null : field("Source", source, "Please don't copy whole recipes from books without the author's permission.")),
+      h("div", { class: "row" }, h("button", { class: "btn primary", type: "submit" }, S.user ? (tweak || local ? "Save to the shared library" : "Save recipe") : "Save on this device"), del, !S.user ? h("span", { class: "note" }, h("a", { href: "#/signin", text: "Sign in" }), " to share your version with everyone.") : null)));
 }
 
 // ---------- calendar ----------
@@ -2606,7 +2759,10 @@ const HELP = [
   ["prasadam quantity plates how much rice dal calculate", "Open the program, then Prasadam. It shows plates needed (with extra for unexpected guests) and a rice, dal and sabji guide. Add recipes to the menu to get a scaled shopping list."],
   ["sound pa speaker mic microphone stage venue hall tent chairs equipment rent rental hire deposit return", "Open the program, then Equipment. It suggests sound power, microphones, stage size, space and chairs from your headcount, and lets you track each item: ours, hired or borrowed, cost, deposit, pickup and return. Your group's own gear and usual rental suppliers live under the group's Equipment and rentals tab."],
   ["shopping list ingredients scale", "Add dishes on the program's Prasadam tab. The shopping list combines every ingredient, scaled to the plates you set."],
-  ["recipe share add rate like vegan", "Go to Recipes and choose + Share a recipe. Others can rate, like and mark I cooked this. Use the Vegan only filter to find vegan dishes."],
+  ["recipe share add rate like vegan find search", "Recipes are free for everyone. Search by name or ingredient, pick a type, and tick Vegan, Ekadasi or both. Choose + Share a recipe to add your own. Others can rate, like and mark I cooked this."],
+  ["change swap tweak ingredient recipe version substitute replace", "Open a recipe and choose Change ingredients. Swap one ingredient, or press Make it vegan or Make it Ekadasi, then save it as your own version. The original stays as it is, and the labels update by themselves."],
+  ["egg eggless alternative substitute replacer baking cake", "Go to Recipes, then Egg alternatives. It lists what to use in place of an egg from home or the store, and which ones are vegan or suitable for Ekadasi."],
+  ["ekadasi recipe fasting grain beans strict", "Go to Recipes, then Ekadasi. Strict only shows foods that every list we compared accepts. Follow your temple or guru where traditions differ."],
   ["team leader assistant volunteer seva assign", "On the program's Teams tab, add teams, choose a leader and list assistants. Assign checklist tasks to a team."],
   ["online busy status presence hide", "Use the status menu at the top: Online, Busy (you say how many minutes until you reply), Away, or Hide my status."],
   ["chat message whatsapp log summary", "Each group and program has a chat that keeps a log. Use Summarize and suggest tasks to spot questions and to-dos, and Share on WhatsApp to send a summary."],
@@ -2671,7 +2827,7 @@ document.addEventListener("submit", (e) => {
 }, true);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 if (location.search.includes("url=") || location.search.includes("text=")) { if (!location.hash.startsWith("#/save")) location.hash = "#/save"; }
-window.addEventListener("hashchange", () => { render(); if (S.user) drawWho(); });
+window.addEventListener("hashchange", (e) => { S.fromList = /#\/recipes(\?|$)/.test(e.oldURL); render(); if (S.user) drawWho(); });
 let lastUid = null;
 if (sb) sb.auth.onAuthStateChange((evt, session) => {
   if (evt === "PASSWORD_RECOVERY") { setTimeout(() => go("#/account?reset=1"), 0); }

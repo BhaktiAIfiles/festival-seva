@@ -12,3 +12,7 @@ Plan ISKCON festivals and programs of every size: prasadam, teams, guests, chat,
 4. Make yourself the app admin (to read feedback):
    `insert into app_admins (user_id) select id from auth.users where email = 'YOUR EMAIL';`
 5. Deploy on Render as a Blueprint (uses `render.yaml`), then add a CNAME record `festival` pointing to the Render address.
+
+## Recipes
+- `migration-009-recipes.sql` adds the starter recipes. Run it in the Supabase SQL Editor before publishing the matching app version.
+- `recipe-rules.js` decides the Vegan and Ekadasi labels from ingredients and method, and holds the ingredient swaps and egg alternatives. To teach it a new food, add a line to `FOODS`.
