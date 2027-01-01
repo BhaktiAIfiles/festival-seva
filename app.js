@@ -2096,13 +2096,23 @@ function labels(r) {
   return { d, vegan: can({ vegan: true }), ekadasi: can({ ekadasi: true }) };
 }
 const dietBadges = (r) => { const l = labels(r); return [l.vegan ? h("span", { class: "badge ok", text: l.d.vegan === "yes" ? "Vegan" : "Vegan option" }) : null, l.ekadasi ? h("span", { class: "badge sky", text: l.d.ekadasi === "yes" ? (l.d.strict ? "Strict Ekadasi" : "Ekadasi") : "Ekadasi option" }) : null]; };
-const cautionList = (d) => d.ekadasi === "yes" && d.cautions.length ? h("div", { class: "info" }, h("strong", { text: "Before using this on Ekadasi" }), h("ul", { class: "tight" }, d.cautions.map((c) => h("li", { text: c })))) : null;
+const ASK = "Not sure? Please ask your temple, guru or local authority.";
+const ekadasiWhy = (d) => d.ekadasi === "yes" ? h("div", { class: "info" }, h("strong", { text: "Why this suits Ekadasi" }), h("p", { text: d.because.join(" ") }),
+  d.cautions.length ? [h("strong", { style: "display:block;margin-top:8px", text: "Check first" }), h("ul", { class: "tight" }, d.cautions.map((c) => h("li", { text: c })))] : null,
+  h("p", { class: "note", style: "margin-top:8px" }, ASK + " ", h("a", { href: "#/recipes?ekadasi=1&why=1", text: "How we decide" }))) : null;
 const src = (url, text) => h("a", { href: url, target: "_blank", rel: "noopener", text });
-const ekadasiHelp = (open) => h("details", { class: "panel", open: open || null }, h("summary", { text: "How Ekadasi labels work" }),
-  h("p", {}, h("strong", { text: "Ekadasi: " }), "no grains, beans, peas or lentils, and nothing that is often mixed with flour or starch, such as asafoetida powder, most baking powder and shop-mixed masalas. Mustard and sesame seeds are left out too."),
-  h("p", {}, h("strong", { text: "Strict Ekadasi: " }), "only foods that every list we compared accepts. It leaves out tomatoes, leafy vegetables, carrots, sago and most spices."),
-  h("p", { text: "Labels come from the ingredients and the method, so they change when a recipe is changed. If an ingredient isn't recognised, no label is shown." }),
-  h("p", {}, "Traditions differ, and Caturmasya has its own rules. Follow your temple or guru. Lists compared: ", src("https://iskcondesiretree.com/page/ekadasi-observance", "ISKCON Desire Tree"), ", ", src("https://www.purebhakti.com/resources/vaisnava-calendar", "Pure Bhakti"), ", ", src("https://dipika.org.za/wp-content/uploads/2015/04/3.What-to-eat-or-not-to-eat-on-EKADASHI.pdf", "Dipika"), "."));
+const LISTS = { idt: ["https://iskcondesiretree.com/page/ekadasi-observance", "ISKCON Desire Tree"], pb: ["https://www.purebhakti.com/resources/vaisnava-calendar", "Pure Bhakti"], dip: ["https://dipika.org.za/wp-content/uploads/2015/04/3.What-to-eat-or-not-to-eat-on-EKADASHI.pdf", "Dipika"] };
+const ekadasiHelp = (open) => h("div", { class: "stack" }, h("p", {}, "No grains, beans, peas or lentils. ", h("strong", { text: ASK })),
+  h("details", { class: "panel why", open: open || null }, h("summary", { text: "Why Ekadasi is kept, and how we decide" }),
+    h("h3", { text: "Why it is kept" }),
+    h("p", {}, "Ekadasi is the eleventh day of each half of the moon's cycle. Fasting lowers the demands of the body, so there is more time for chanting and service. The aim is to grow in faith and love for Krishna, not only to go without food (", src("https://vedabase.io/en/library/nod/7/", "Nectar of Devotion, chapter 7"), ")."),
+    h("p", {}, "Lord Caitanya asked His mother not to eat grains on Ekadasi, and she kept the day from then on. Grains are avoided even when they have been offered (", src("https://vedabase.io/en/library/cc/adi/15/9/", "Caitanya-caritamrta, Adi 15.9"), " and ", src("https://vedabase.io/en/library/cc/adi/15/10/", "15.10"), ")."),
+    h("h3", { text: "What we check" }),
+    h("ul", { class: "tight" }, ["Every ingredient, and any food named in the method.", "Left out: grains, beans, peas, lentils, and flour, starch or oil made from them.", "Also left out: things often mixed with flour or starch, such as hing powder, most baking powder and ready-made masalas.", "If we don't recognise an ingredient, we show no Ekadasi label.", "“Strict Ekadasi” means none of the three lists below leaves out any ingredient."].map((t) => h("li", { text: t }))),
+    h("h3", { text: "Where the lists differ" }),
+    h("ul", { class: "tight" }, [["Mustard and sesame seeds", "Dipika accepts them. The other two leave them out, and so do we. Sesame is used on Sat-tila Ekadasi."], ["Hing (asafoetida)", "All three avoid the usual powder. Dipika accepts the pure resin."], ["Tomatoes, eggplant, cauliflower and leafy vegetables", "Pure Bhakti leaves them out. ISKCON Desire Tree says very strict observers do. We allow them, but not as strict."], ["Spices", "Dipika accepts most, if pure. Pure Bhakti accepts only a few, such as black pepper, ginger and turmeric. ISKCON Desire Tree says strict observers use only pepper, rock salt and cumin. We count fresh ginger as a vegetable, so it can be strict."], ["Baking soda", "Pure Bhakti and Dipika avoid it. We allow it with a note."], ["Carob", "None of the three mentions it. We allow it with a note."]].map(([k, t]) => h("li", {}, h("strong", { text: k + ": " }), t))),
+    h("p", {}, "Lists compared: ", src(...LISTS.idt), " (it quotes the Pancaratra Pradipa), ", src(...LISTS.pb), " and ", src(...LISTS.dip), ". Caturmasya has extra rules that these labels don't cover."),
+    h("p", {}, h("strong", { text: ASK }), " Their guidance comes before this app.")));
 const recipeTabs = (on) => h("nav", { class: "tabs", "aria-label": "Recipe sections" }, [["all", "All recipes", "#/recipes"], ["ekadasi", "Ekadasi", "#/recipes?ekadasi=1"], ["eggs", "Egg alternatives", "#/eggs"]].map(([k, l, to]) => h("a", { href: to, "aria-current": k === on ? "page" : null, text: l })));
 
 async function recipeStats() {
@@ -2142,7 +2152,7 @@ async function renderRecipes(q) {
     out.replaceChildren(...(!shown.length ? [empty("No recipes match", "Try another word, type or filter.", h("button", { class: "btn ghost", onclick: () => { search.value = ""; cat = "All"; vg.checked = ek.checked = strict.checked = false; fs.value = ""; draw(); } }, "Clear search and filters"))]
       : left.length || cat !== "All" ? [cat !== "All" && CAT_NOTE[cat] ? h("p", { class: "note", text: CAT_NOTE[cat] }) : null, cat === "Baking" ? h("p", {}, h("a", { href: "#/eggs", text: "Baking a recipe that asks for egg? See the egg alternatives." })) : null, grid(shown)]
       : [...cats.map((c) => [c, of(c)]), ["More", other]].filter(([, l]) => l.length).map(([c, l]) => h("section", { class: "stack", "aria-label": c }, h("div", { class: "spread" }, h("div", {}, h("h2", { text: c }), CAT_NOTE[c] ? h("p", { class: "note", text: CAT_NOTE[c] }) : null), l.length > 4 && c !== "More" ? h("button", { class: "btn ghost small", onclick: () => { cat = c; draw(); chips.scrollIntoView({ block: "center" }); } }, `See all ${l.length}`) : null), grid(c === "More" ? l : l.slice(0, 4))))));
-    help.replaceChildren(ek.checked ? ekadasiHelp() : null);
+    if (!ek.checked) help.replaceChildren(); else if (!help.firstChild) help.replaceChildren(ekadasiHelp(q.get("why") === "1"));
     tabs.replaceChildren(recipeTabs(ek.checked ? "ekadasi" : "all"));
     // Keep the search in the address, so Back returns to the same list.
     const p = new URLSearchParams(Object.entries({ q: search.value.trim(), type: cat === "All" ? "" : cat, festival: fs.value, vegan: vg.checked ? "1" : "", ekadasi: ek.checked ? "1" : "", strict: strict.checked ? "1" : "" }).filter(([, v]) => v)).toString();
@@ -2198,7 +2208,7 @@ async function renderRecipe(id, q) {
     }))]));
     steps.replaceChildren(...now.steps.map((s) => { const m = /^([^:.]{2,45}): (.+)$/s.exec(s); return h("li", {}, m ? [h("strong", { text: m[1] + ". " }), m[2]] : s); }));
     diet.replaceChildren(h("div", { class: "row", role: "status" }, d.vegan === "yes" ? h("span", { class: "badge ok", text: "Vegan" }) : h("span", { class: "badge", text: d.vegan === "no" ? "Not vegan" : "Vegan: not sure" }), d.ekadasi === "yes" ? h("span", { class: "badge sky", text: d.strict ? "Strict Ekadasi" : "Ekadasi" }) : h("span", { class: "badge", text: d.ekadasi === "no" ? "Not for Ekadasi" : "Ekadasi: not sure" })),
-      d.vegan !== "yes" || d.ekadasi !== "yes" ? h("p", { class: "note", text: [d.vegan !== "yes" ? "Vegan: " + d.veganWhy[0].toLowerCase() + d.veganWhy.slice(1) + "." : null, d.ekadasi !== "yes" ? "Ekadasi: " + d.ekadasiWhy[0].toLowerCase() + d.ekadasiWhy.slice(1) + "." : null].filter(Boolean).join(" ") }) : null, cautionList(d));
+      d.vegan !== "yes" || d.ekadasi !== "yes" ? h("p", { class: "note", text: [d.vegan !== "yes" ? "Vegan: " + d.veganWhy[0].toLowerCase() + d.veganWhy.slice(1) + "." : null, d.ekadasi !== "yes" ? "Ekadasi: " + d.ekadasiWhy[0].toLowerCase() + d.ekadasiWhy.slice(1) + "." : null].filter(Boolean).join(" ") }) : null, ekadasiWhy(d));
     const p = Object.entries(picks).filter(([, n]) => n).map((x) => x.join(".")).join("-");
     menuNote.hidden = !p; tweak.href = "#/recipe-tweak/" + id + (p ? "?choices=" + p : "");
   };
@@ -2270,7 +2280,7 @@ async function renderRecipeForm(id, tweak, q) {
   };
   const drawDiet = () => {
     const d = RR.diet(now()), row = (k, yes, why) => h("div", { class: "spread" }, h("div", { style: "flex:1 1 200px" }, h("strong", { text: (k === "vegan" ? "Vegan: " : "Ekadasi: ") + ({ yes: yes, no: "no", unsure: "not sure" })[d[k]] }), why ? h("span", { class: "note", style: "display:block", text: why }) : null), d[k] === "no" ? h("button", { type: "button", class: "btn ghost small", onclick: () => goal(k) }, k === "vegan" ? "Make it vegan" : "Make it Ekadasi") : null);
-    diet.replaceChildren(row("vegan", "yes", d.veganWhy), row("ekadasi", d.strict ? "yes, strict" : "yes", d.ekadasiWhy), cautionList(d));
+    diet.replaceChildren(row("vegan", "yes", d.veganWhy), row("ekadasi", d.strict ? "yes, strict" : "yes", d.ekadasiWhy), ekadasiWhy(d));
   };
   const swapSel = (g, i) => {
     const l = RR.swapsFor(g.name); if (!l.length) return null;
@@ -2763,7 +2773,7 @@ const HELP = [
   ["recipe share add rate like vegan find search", "Recipes are free for everyone. Search by name or ingredient, pick a type, and tick Vegan, Ekadasi or both. Choose + Share a recipe to add your own. Others can rate, like and mark I cooked this."],
   ["change swap tweak ingredient recipe version substitute replace", "Open a recipe and choose Change ingredients. Swap one ingredient, or press Make it vegan or Make it Ekadasi, then save it as your own version. The original stays as it is, and the labels update by themselves."],
   ["egg eggless alternative substitute replacer baking cake", "Go to Recipes, then Egg alternatives. It lists what to use in place of an egg from home or the store, and which ones are vegan or suitable for Ekadasi."],
-  ["ekadasi recipe fasting grain beans strict", "Go to Recipes, then Ekadasi. Strict only shows foods that every list we compared accepts. Follow your temple or guru where traditions differ."],
+  ["ekadasi recipe fasting grain beans strict", "Go to Recipes, then Ekadasi. Strict only leaves out any food that one of our three lists leaves out. Open Why Ekadasi is kept, and how we decide, for the reasons and sources. If you are unsure, ask your temple, guru or local authority."],
   ["team leader assistant volunteer seva assign", "On the program's Teams tab, add teams, choose a leader and list assistants. Assign checklist tasks to a team."],
   ["online busy status presence hide", "Use the status menu at the top: Online, Busy (you say how many minutes until you reply), Away, or Hide my status."],
   ["chat message whatsapp log summary", "Each group and program has a chat that keeps a log. Use Summarize and suggest tasks to spot questions and to-dos, and Share on WhatsApp to send a summary."],

@@ -126,6 +126,7 @@ textarea{min-height:90px;resize:vertical}
 details.panel>summary{cursor:pointer;font-weight:700}
 details.panel>*+*{margin-top:12px}
 details.panel{display:block}
+.why p,.why li{max-width:75ch}.why li+li{margin-top:4px}
 .rate button{border:0;background:none;font-size:28px;color:var(--line);padding:2px;min-width:38px;min-height:44px}
 .rate button.f{color:var(--gold)}
 .pill{min-height:42px;border-radius:999px;border:1px solid var(--line);background:var(--page);padding:0 14px;font-weight:600;font-size:14px;display:inline-flex;gap:6px;align-items:center}

@@ -1,7 +1,7 @@
 // Festival Seva: what each ingredient is, so Vegan and Ekadasi labels are always worked out from the
 // ingredients and method, never ticked by hand. If anything isn't recognised, no label is given.
 //
-// ek: 2 = accepted on every list we compared, 1 = accepted on most, 0 = avoided (grains, beans and things made from
+// ek: 2 = no list we compared leaves it out (fresh ginger is counted as a vegetable, not a spice), 1 = accepted on most, 0 = avoided (grains, beans and things made from
 // them or often mixed with them), null = depends on what is in it. vegan: true, false, or null = depends.
 // Lists compared: iskcondesiretree.com/page/ekadasi-observance (quotes the Pancaratra Pradipa),
 // purebhakti.com Vaisnava calendar, and "What to eat or not to eat on Ekadashi" (dipika.org.za).
@@ -34,7 +34,7 @@ const FOODS = [
   // ---- non-grain flours and starches
   ["buckwheat", true, 2, "buckwheat groat|kasha|buckwheat grit|cream of buckwheat|kuttu"], ["buckwheat flour", true, 2, "kuttu flour|kuttu atta|kuttu ka atta", PURE], ["water chestnut flour", true, 1, "singhara flour|singhara atta|singhara|water chestnut", PURE], ["amaranth", true, 1, "rajgira|amaranth seed"], ["amaranth flour", true, 1, "rajgira flour", PURE], ["quinoa", true, 1, ""],
   ["sago", true, 1, "sabudana|sago pearl|tapioca pearl", "Use a pure brand of sago: some is mixed with grain flour or starch, and some lists avoid it."], ["tapioca starch", true, 1, "tapioca|tapioca flour", PURE], ["arrowroot", true, 1, "arrowroot powder|arrowroot starch|arrowroot flour", PURE], ["potato starch", true, 1, "potato flour", PURE], ["cassava", true, 1, "yuca|cassava flour", PURE], ["coconut flour", true, 1, ""], ["almond flour", true, 2, "ground almond|almond meal"],
-  ["baking powder", true, 0, ""], ["grain-free baking powder", true, 1, "cornstarch free baking powder|corn free baking powder|gluten and corn free baking powder", "Check the baking powder pack says corn-free: most contain corn starch."], ["baking soda", true, 1, "bicarbonate of soda|soda bicarbonate", "Some lists avoid baking soda as well as baking powder."], ["eno", true, 0, "fruit salt"], ["citric acid", true, 1, ""],
+  ["baking powder", true, 0, ""], ["grain-free baking powder", true, 1, "cornstarch free baking powder|corn free baking powder|gluten and corn free baking powder", "Check the baking powder pack says corn-free: most contain corn starch."], ["baking soda", true, 1, "bicarbonate of soda|soda bicarbonate", "Two of the three lists we compared avoid baking soda."], ["eno", true, 0, "fruit salt"], ["citric acid", true, 1, ""],
   // ---- vegetables
   ["potato", true, 2, "aloo|baby potato"], ["sweet potato", true, 1, "yam|shakarkandi"], ["pumpkin", true, 2, "kaddu|butternut squash|butternut"], ["squash", true, 2, "yellow squash"], ["zucchini", true, 1, "courgette"], ["cucumber", true, 2, ""], ["radish", true, 2, "mooli|daikon"], ["avocado", true, 2, ""], ["olives", true, 2, "olive"],
   ["carrot", true, 1, "gajar"], ["tomato", true, 1, "cherry tomato|tomato puree|tomato paste|canned tomato"], ["eggplant", true, 1, "aubergine|brinjal|baingan"], ["cauliflower", true, 1, "gobi"], ["broccoli", true, 1, ""], ["capsicum", true, 1, "bell pepper|green pepper|red pepper|green bell pepper|red bell pepper"], ["okra", true, 1, "bhindi|lady finger"], ["beet", true, 1, "beetroot"], ["bitter melon", true, 1, "bitter gourd|karela"], ["bottle gourd", true, 1, "lauki|loki|opo squash"], ["taro root", true, 1, "arbi|taro"], ["cabbage", true, 1, ""], ["spinach", true, 1, "palak|chard|kale|leafy green"], ["lettuce", true, 1, ""], ["celery", true, 1, ""], ["drumstick", true, 1, "moringa"], ["turnip", true, 1, ""], ["asparagus", true, 1, ""], ["artichoke", true, 1, ""], ["green papaya", true, 2, ""],
@@ -47,7 +47,7 @@ const FOODS = [
   ["water", true, 2, "ice|ice water|ice cube|boiling water|hot water|warm water|cold water"], ["rose water", true, 1, "kewra water|rose petal|kewra"],
   // ---- spices and herbs
   ["ginger", true, 2, "fresh ginger|ginger root|ginger juice"], ["black pepper", true, 2, "pepper|peppercorn|black peppercorn"], ["turmeric", true, 1, "haldi|fresh turmeric", SPICE], ["cumin", true, 1, "cumin seed|jeera", SPICE], ["chilli", true, 1, "chili|chilies|chile|chilly|green chilli|red chilli|cayenne|paprika|chilli powder|red chilli powder|red pepper flake|green chili|red chili|chili powder|red chili powder", SPICE], ["coriander leaves", true, 1, "coriander leaf|fresh coriander|cilantro|dhania"], ["coriander", true, 1, "coriander seed|ground coriander|coriander powder", SPICE], ["mint", true, 1, "mint leaf|pudina"], ["curry leaves", true, 1, "curry leaf"], ["bay leaves", true, 1, "bay leaf"], ["cinnamon", true, 1, "cinnamon stick", SPICE], ["cloves", true, 1, "clove"], ["cardamom", true, 1, "elaichi|cardamom pod|green cardamom|black cardamom|cardamom seed", SPICE], ["nutmeg", true, 1, ""], ["saffron", true, 1, "kesar"], ["fennel", true, 1, "fennel seed|saunf", SPICE], ["fenugreek", true, 1, "fenugreek seed|methi|fenugreek leaf|kasuri methi", SPICE], ["ajwain", true, 1, "carom|carom seed", SPICE], ["nigella", true, 1, "kalonji|nigella seed"], ["star anise", true, 1, ""], ["tamarind", true, 1, "tamarind paste|imli|tamarind pulp"], ["dried mango powder", true, 1, "amchur|mango powder", SPICE], ["basil", true, 1, ""], ["parsley", true, 1, "dill|thyme|oregano|rosemary"], ["vanilla", true, 1, "vanilla extract|vanilla powder|vanilla bean", "Vanilla extract is made with alcohol: use vanilla powder if you avoid it."], ["edible camphor", true, 1, "camphor"],
-  ["mustard seeds", true, 0, "mustard|mustard seed|rai|mustard powder"], ["asafoetida", true, 0, "hing|asafetida|asafoetida powder"], ["spice mix", true, 0, "garam masala|curry powder|chaat masala|masala|panch phoron|pav bhaji masala"], ["silver leaf", null, null, "varak|vark"], ["agar agar", true, 1, "agar"], ["carob", true, 1, "carob powder|carob flour|roasted carob powder", "Carob is a pod from the bean family. Most treat it as a fruit: ask your temple if unsure."], ["chocolate", null, null, "cocoa|chocolate chip|cocoa powder|cacao"], ["gelatin", false, 0, "gelatine"], ["egg", false, 0, "eggs"],
+  ["mustard seeds", true, 0, "mustard|mustard seed|rai|mustard powder"], ["asafoetida", true, 0, "hing|asafetida|asafoetida powder"], ["pure hing resin", true, 1, "hing resin|asafoetida resin|raw hing|whole hing", "Only the pure resin: powdered hing is mixed with flour."], ["spice mix", true, 0, "garam masala|curry powder|chaat masala|masala|panch phoron|pav bhaji masala"], ["silver leaf", null, null, "varak|vark"], ["agar agar", true, 1, "agar"], ["carob", true, 1, "carob powder|carob flour|roasted carob powder", "None of the lists we compared mentions carob. It is a pod from the bean family, used here as a fruit."], ["chocolate", null, null, "cocoa|chocolate chip|cocoa powder|cacao"], ["gelatin", false, 0, "gelatine"], ["egg", false, 0, "eggs"],
 ];
 const WHY_NOT = { asafoetida: "asafoetida powder is mixed with flour", "spice mix": "spice mixes often contain flour, hing or mustard", "baking powder": "baking powder contains starch", "powdered sugar": "powdered sugar contains corn starch" };
 // Words that describe an ingredient without changing what it is.
@@ -91,12 +91,14 @@ export function look(name) {
 }
 // Names of finished breads ("slide in one puri") say nothing about what is in them.
 const DISH = new Set(["puri", "chapati", "bread"]);
+// Foods that look or sound like grain, and why they are not.
+const NOT_GRAIN = { buckwheat: "Buckwheat is a seed, not a kind of wheat.", "buckwheat flour": "Buckwheat flour comes from a seed, not from wheat.", quinoa: "Quinoa is a seed, not a cereal grain.", amaranth: "Amaranth is a seed, not a cereal grain.", "almond flour": "Almond flour is ground nuts, with no grain.", "coconut flour": "Coconut flour is ground coconut, with no grain.", "water chestnut flour": "Water chestnut flour comes from a water plant, not a grain.", sago: "Sago is a starch from a palm or a root, not a grain.", arrowroot: "Arrowroot is a root starch, used in place of corn starch.", "potato starch": "Potato starch is used in place of corn starch.", "tapioca starch": "Tapioca is a root starch, used in place of corn starch." };
 const list = (a) => [...new Set(a)].join(", ");
 // Labels for a whole recipe. vegan and ekadasi are "yes", "no" or "unsure"; strict means every list we compared accepts it.
 export function diet(r) {
   const names = (r.ingredients || []).map((g) => String(g.name || "").trim()).filter(Boolean), steps = (r.steps || []).join("\n");
   const seen = names.map((n) => ({ n, ...look(n) })), keys = new Set(seen.flatMap((x) => x.keys));
-  const out = { vegan: "yes", ekadasi: "yes", strict: false, veganWhy: "", ekadasiWhy: "", cautions: [] };
+  const out = { vegan: "yes", ekadasi: "yes", strict: false, veganWhy: "", ekadasiWhy: "", cautions: [], because: [] };
   if (!names.length) return { ...out, vegan: "unsure", ekadasi: "unsure", veganWhy: "No ingredients yet", ekadasiWhy: "No ingredients yet" };
   const bad = blocked(names.join(" ") + " " + steps);
   if (bad.length) return { ...out, vegan: "unsure", ekadasi: "no", veganWhy: "Contains " + list(bad), ekadasiWhy: "Contains " + list(bad) };
@@ -115,6 +117,9 @@ export function diet(r) {
   if (out.ekadasi === "no") { const k = [...keys].find((x) => WHY_NOT[x]); if (k) out.ekadasiWhy += ` (${WHY_NOT[k]})`; }
   if (out.ekadasi === "yes") {
     out.strict = seen.every((x) => x.ek === 2) && extra.every((x) => x.ek === 2);
+    out.because = ["It has no grains, beans, peas or lentils, and no powders that are usually mixed with flour.", ...[...keys].map((k) => NOT_GRAIN[k]).filter(Boolean)];
+    const differ = [...new Set([...keys, ...extra.map((x) => x.key)])].filter((k) => INFO.get(k).ek === 1);
+    out.because.push(differ.length ? `At least one of the lists we compared leaves out, questions or doesn't mention: ${differ.join(", ")}.` : "None of the lists we compared leaves out any of its ingredients.");
     out.cautions = [...new Set([...keys].map((k) => INFO.get(k).caution).filter(Boolean))];
   }
   return out;
