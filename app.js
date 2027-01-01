@@ -327,6 +327,8 @@ async function drawPage() {
   const { parts, q } = parse();
   const top = parts[0] || "";
   document.querySelectorAll("#nav a").forEach((a) => a.setAttribute("aria-current", (a.getAttribute("href") === "#/" + top || (top === "" && a.getAttribute("href") === "#/")) ? "page" : "false"));
+  // The tipi.cc ad stays off the pages guests open: invitations, RSVPs, disclaimers and invite links.
+  document.getElementById("promo").hidden = top === "e" || top === "join";
   if (!sb) return renderSetup();
   try {
     if (top === "e") return await renderGuest(parts[1], q);

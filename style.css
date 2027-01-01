@@ -194,3 +194,12 @@ table,.btn,.badge,.kick{overflow-wrap:break-word}
 .flyer{display:block;text-align:center}
 .flyer img{max-width:100%;max-height:min(85vh,900px);border-radius:18px;border:1px solid var(--line)}
 .guest-pics .pic img{height:220px;object-fit:cover}
+/* tipi.cc ad above the footer, in tipi.cc's own yellow and brown */
+#promo{margin-top:40px}
+#promo+.foot{margin-top:28px}
+.promo{display:flex;align-items:center;gap:14px;background:#ffcf33;color:#1c1405;border-radius:18px;padding:14px 18px;text-decoration:none}
+.promo svg{flex:none}
+.promo .say{flex:1;font-weight:700;font-size:18px;line-height:1.3;text-wrap:balance}
+.promo .open{flex:none;background:#1c1405;color:#ffcf33;font-weight:700;border-radius:12px;padding:11px 18px}
+.promo:hover .open{text-decoration:underline}
+@media(max-width:600px){.promo{flex-wrap:wrap}.promo .say{flex-basis:160px}.promo .open{flex-basis:100%;text-align:center}}
